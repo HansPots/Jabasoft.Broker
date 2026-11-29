@@ -73,11 +73,18 @@ builder.Services.AddSingleton<GooseConfigStore>();
 builder.Services.AddMcpServer()
     .WithHttpTransport(options => options.Stateless = true)
     .WithTools<McpTools>()
-    .WithTools<BeeldTools>();
+    .WithTools<BeeldTools>()
+    .WithTools<VideoTools>();
 
 // Voor de beeldservice van ImageFunn (BeeldTools): korte aanroepen - het
 // wachten op een tekening gebeurt door telkens de status op te vragen.
 builder.Services.AddHttpClient("beeld", c => c.Timeout = TimeSpan.FromSeconds(30));
+
+// ComfyUI als motor voor zware beeld- en videomodellen, met de broker als regelaar van de videokaart: taken via de
+// wachtrij, de werkplaats (de gebruiker werkt zelf in de ComfyUI-app) en meekijken als vangnet - zie ComfyBeheer.
+builder.Services.AddHttpClient("comfy", c => c.Timeout = TimeSpan.FromMinutes(2));
+builder.Services.AddSingleton<ComfyBeheer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ComfyBeheer>());
 
 var app = builder.Build();
 
@@ -102,7 +109,9 @@ app.Use(async (context, next) =>
     var stil = path.StartsWith("/health", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/logs", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/api/usage/models", StringComparison.OrdinalIgnoreCase)
-        || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase);
+        || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/api/comfy/status", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
 
     if (stil)
     {
@@ -130,6 +139,8 @@ var StreamJson = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 };
 
 app.MapGet("/health", () => Results.Ok());
+
+app.MapComfy();
 
 // Alles na dit volgnummer. De afnemer onthoudt het hoogste dat hij zag en
 // geeft dat de volgende keer mee, zodat hij niets dubbel binnenkrijgt.

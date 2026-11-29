@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Jabasoft.Broker</RootNamespace>
-    <Version>0.1.0.30</Version>
+    <Version>0.1.0.32</Version>
     <!-- Niet-deterministisch: elke build geeft een ander bestand. Smart App
          Control onthoudt zijn oordeel per bestand (hash); is Ã©Ã©n build ooit
          geblokkeerd, dan zou een deterministische herbouw van dezelfde code
@@ -19,6 +19,11 @@
     <Content Remove="Tray\**" />
     <None Remove="Tray\**" />
     <EmbeddedResource Remove="Tray\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- De werkstroom-sjablonen voor ComfyUI (zie ComfyBeheer): naast de broker, zodat hij ze vindt. -->
+    <None Include="Comfy\werkstromen\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

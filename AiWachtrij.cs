@@ -64,6 +64,15 @@ internal sealed class AiWachtrij
         }
     }
 
+    /// <summary>Voortgang van werk zonder tekst (bijvoorbeeld een ComfyUI-taak): 0 tot 1, getoond waar anders het inleespercentage staat.</summary>
+    public void ZetVoortgang(Vraag vraag, double fractie)
+    {
+        lock (_slot)
+        {
+            vraag.Inlezen = Math.Clamp(fractie, 0, 1);
+        }
+    }
+
     /// <summary>Klaar - met of zonder fout. Een geannuleerde vraag blijft geannuleerd, ook als er daarna nog een fout volgt.</summary>
     public void Afronden(Vraag vraag, string? fout)
     {
