@@ -351,7 +351,7 @@ internal sealed class ComfyBeheer(
     /// <summary>
     /// De invoer voor de plekken {{naam}}: de standaardwaarden uit het sjabloon, daaroverheen wat de aanvrager meegaf.
     /// Afgeleid: frames uit seconden (4k+1 bij de fps van het sjabloon), een willekeurige seed, en het bronbeeld wordt
-    /// eerst in ComfyUI gezet (upload) - in het sjabloon komt dan de naam die ComfyUI eraan gaf.
+    /// eerst in ComfyUI gezet (upload), net als een eindbeeld - in het sjabloon komt dan de naam die ComfyUI eraan gaf.
     /// </summary>
     private static async Task<Dictionary<string, JsonNode?>> InvoerAsync(HttpClient http, JsonObject meta,
         IReadOnlyDictionary<string, JsonElement>? opgegeven, double fps, CancellationToken ct)
@@ -372,6 +372,13 @@ internal sealed class ComfyBeheer(
             invoer["frames"] = ((int)Math.Round(seconden * fps) / 4 * 4) + 1;
         }
 
+        // Tussenbeelden (RIFE): de video krijgt fps maal dat aantal beelden per seconde; 1 = geen tussenbeelden.
+        if (invoer.TryGetValue("tussenbeelden", out var tb) && tb?.GetValue<double>() is { } maal)
+        {
+            invoer["tussenbeelden"] = Math.Clamp((int)maal, 1, 4);
+            invoer.TryAdd("fps_uit", fps * Math.Clamp((int)maal, 1, 4));
+        }
+
         if (!invoer.ContainsKey("seed"))
         {
             invoer["seed"] = Random.Shared.NextInt64(0, int.MaxValue);
@@ -385,9 +392,13 @@ internal sealed class ComfyBeheer(
             }
         }
 
-        if (invoer.TryGetValue("bronbeeld", out var bron) && bron?.GetValue<string>() is { Length: > 0 } pad)
+        // Beelden (bronbeeld, en bij begin- en eindbeeld ook eindbeeld) eerst in ComfyUI zetten.
+        foreach (var beeld in new[] { "bronbeeld", "eindbeeld" })
         {
-            invoer["bronbeeld"] = await UploadAsync(http, pad, ct);
+            if (invoer.TryGetValue(beeld, out var b) && b?.GetValue<string>() is { Length: > 0 } pad)
+            {
+                invoer[beeld] = await UploadAsync(http, pad, ct);
+            }
         }
 
         return invoer;
@@ -444,7 +455,7 @@ internal sealed class ComfyBeheer(
     {
         if (!File.Exists(pad))
         {
-            throw new InvalidOperationException($"Bronbeeld niet gevonden: {pad}");
+            throw new InvalidOperationException($"Beeld niet gevonden: {pad}");
         }
 
         using var formulier = new MultipartFormDataContent();

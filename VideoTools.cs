@@ -19,7 +19,7 @@ internal sealed class VideoTools(ComfyBeheer comfy, ActivityLog log)
     private static readonly TimeSpan MaxWachten = TimeSpan.FromMinutes(45);
 
     [McpServerTool(Name = "video")]
-    [Description("Maakt van een afbeelding op deze computer een korte video (Wan 2.2 A14B via ComfyUI, 16 beelden per seconde) en geeft het pad van het MP4-bestand terug. Beschrijf de beweging bij voorkeur in het Engels en concreet (wat beweegt er, hoe beweegt de camera), bijvoorbeeld 'the red car slowly drives forward, the camera tracks alongside, cinematic'. Duurt meestal 2 tot 5 minuten; zolang wachten andere AI-vragen op deze computer.")]
+    [Description("Maakt van een afbeelding op deze computer een korte video (Wan 2.2 A14B via ComfyUI, 32 beelden per seconde met tussenbeelden) en geeft het pad van het MP4-bestand terug. Beschrijf de beweging bij voorkeur in het Engels en concreet (wat beweegt er, hoe beweegt de camera), bijvoorbeeld 'the red car slowly drives forward, the camera tracks alongside, cinematic'. Duurt meestal 2 tot 5 minuten; zolang wachten andere AI-vragen op deze computer.")]
     public async Task<string> Video(
         [Description("Volledig pad van de afbeelding die moet bewegen (png, jpg of webp), bijvoorbeeld een uitkomst van de tool 'teken'.")] string afbeelding,
         [Description("Wat er beweegt en hoe de camera beweegt, liefst in het Engels.")] string omschrijving,

@@ -1,12 +1,13 @@
 {
   "_jabasoft": {
-    "omschrijving": "Wan 2.2 A14B beeld naar video (GGUF Q4_K_M + 4-stappen-LoRA Lightning), 16 beelden per seconde.",
+    "omschrijving": "Wan 2.2 A14B beeld naar video (GGUF Q4_K_M + 4-stappen-LoRA Lightning), 16 beelden per seconde; met tussenbeelden (RIFE) maal 'tussenbeelden' (1 = geen).",
     "fps": 16,
     "standaard": {
       "negatief": "static, frozen, blurry, distorted, deformed, low quality, flicker, jitter, text, watermark",
       "breedte": 832,
       "hoogte": 480,
-      "seconden": 3
+      "seconden": 3,
+      "tussenbeelden": 2
     }
   },
   "1": { "class_type": "UnetLoaderGGUF", "_meta": { "title": "Expert hoge ruis" },
@@ -44,8 +45,11 @@
                       "start_at_step": 2, "end_at_step": 10000, "return_with_leftover_noise": "disable" } },
   "15": { "class_type": "VAEDecode", "_meta": { "title": "Decoderen" },
           "inputs": { "samples": ["14", 0], "vae": ["10", 0] } },
+  "18": { "class_type": "RIFE VFI", "_meta": { "title": "Tussenbeelden" },
+          "inputs": { "ckpt_name": "rife49.pth", "frames": ["15", 0], "clear_cache_after_n_frames": 10, "multiplier": "{{tussenbeelden}}",
+                      "fast_mode": true, "ensemble": true, "scale_factor": 1.0, "dtype": "float32", "torch_compile": false, "batch_size": 1 } },
   "16": { "class_type": "CreateVideo", "_meta": { "title": "Video" },
-          "inputs": { "images": ["15", 0], "fps": 16.0 } },
+          "inputs": { "images": ["18", 0], "fps": "{{fps_uit}}" } },
   "17": { "class_type": "SaveVideo", "_meta": { "title": "Opslaan" },
           "inputs": { "video": ["16", 0], "filename_prefix": "jabasoft/wan22_a14b_i2v", "format": "mp4", "codec": "h264" } }
 }
