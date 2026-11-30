@@ -352,8 +352,11 @@ internal sealed class ComfyBeheer(
     /// De invoer voor de plekken {{naam}}: de standaardwaarden uit het sjabloon, daaroverheen wat de aanvrager meegaf.
     /// Afgeleid: frames uit seconden (4k+1 bij de fps van het sjabloon), een willekeurige seed, en het bronbeeld wordt
     /// eerst in ComfyUI gezet (upload), net als een eindbeeld - in het sjabloon komt dan de naam die ComfyUI eraan gaf.
+    /// Heeft het sjabloon een tabel "kwaliteit" (naam -> waarden), dan vult de gekozen kwaliteit die waarden aan
+    /// (stappen, guidance e.d.); los opgegeven waarden gaan voor. Een tussenstand (invoer "latent", een .latent-bestand
+    /// uit een eerdere fase) wordt naar de invoermap van ComfyUI gekopieerd, waar LoadLatent hem zoekt.
     /// </summary>
-    private static async Task<Dictionary<string, JsonNode?>> InvoerAsync(HttpClient http, JsonObject meta,
+    private async Task<Dictionary<string, JsonNode?>> InvoerAsync(HttpClient http, JsonObject meta,
         IReadOnlyDictionary<string, JsonElement>? opgegeven, double fps, CancellationToken ct)
     {
         var invoer = new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
@@ -365,6 +368,31 @@ internal sealed class ComfyBeheer(
         foreach (var (sleutel, waarde) in opgegeven ?? new Dictionary<string, JsonElement>())
         {
             invoer[sleutel] = JsonNode.Parse(waarde.GetRawText());
+        }
+
+        if (meta["kwaliteit"]?.AsObject() is { } kwaliteiten && invoer.TryGetValue("kwaliteit", out var kw) && kw?.GetValue<string>() is { } kwaliteit)
+        {
+            var waarden = kwaliteiten[kwaliteit]?.AsObject()
+                          ?? throw new InvalidOperationException($"Onbekende kwaliteit '{kwaliteit}' (bekend: {string.Join(", ", kwaliteiten.Select(p => p.Key))}).");
+            foreach (var (sleutel, waarde) in waarden)
+            {
+                if (opgegeven?.ContainsKey(sleutel) != true)
+                {
+                    invoer[sleutel] = waarde?.DeepClone();
+                }
+            }
+        }
+
+        if (invoer.TryGetValue("latent", out var lt) && lt?.GetValue<string>() is { Length: > 0 } latentPad)
+        {
+            if (!File.Exists(latentPad))
+            {
+                throw new InvalidOperationException($"Tussenstand niet gevonden: {latentPad}");
+            }
+
+            var naam = $"jabasoft_{Guid.NewGuid():N}.latent";
+            File.Copy(latentPad, Path.Combine(Map, "input", naam));
+            invoer["latent"] = naam;
         }
 
         if (!invoer.ContainsKey("frames") && invoer.TryGetValue("seconden", out var sec) && sec?.GetValue<double>() is { } seconden)

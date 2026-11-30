@@ -1,0 +1,36 @@
+{
+  "_jabasoft": {
+    "omschrijving": "FLUX.1 Kontext dev (GGUF Q5_K_M): bewerkt een beeld met een opdracht in het Engels, bijvoorbeeld 'make the car blue' of 'put it in the snow, keep everything else the same'. Invoer bronbeeld en prompt; uitvoer een PNG.",
+    "standaard": {
+      "stappen": 20,
+      "sterkte": 2.5
+    }
+  },
+  "1": { "class_type": "UnetLoaderGGUF", "_meta": { "title": "Kontext" },
+         "inputs": { "unet_name": "flux1-kontext-dev-Q5_K_M.gguf" } },
+  "2": { "class_type": "DualCLIPLoader", "_meta": { "title": "Tekst-encoders" },
+         "inputs": { "clip_name1": "clip_l.safetensors", "clip_name2": "t5xxl_fp8_e4m3fn_scaled.safetensors", "type": "flux", "device": "default" } },
+  "3": { "class_type": "VAELoader", "_meta": { "title": "VAE" },
+         "inputs": { "vae_name": "ae.safetensors" } },
+  "4": { "class_type": "LoadImage", "_meta": { "title": "Bronbeeld" },
+         "inputs": { "image": "{{bronbeeld}}" } },
+  "5": { "class_type": "FluxKontextImageScale", "_meta": { "title": "Formaat" },
+         "inputs": { "image": ["4", 0] } },
+  "6": { "class_type": "VAEEncode", "_meta": { "title": "Coderen" },
+         "inputs": { "pixels": ["5", 0], "vae": ["3", 0] } },
+  "7": { "class_type": "CLIPTextEncode", "_meta": { "title": "Opdracht" },
+         "inputs": { "clip": ["2", 0], "text": "{{prompt}}" } },
+  "8": { "class_type": "ReferenceLatent", "_meta": { "title": "Referentie" },
+         "inputs": { "conditioning": ["7", 0], "latent": ["6", 0] } },
+  "9": { "class_type": "FluxGuidance", "_meta": { "title": "Sterkte" },
+         "inputs": { "conditioning": ["8", 0], "guidance": "{{sterkte}}" } },
+  "10": { "class_type": "ConditioningZeroOut", "_meta": { "title": "Leeg negatief" },
+          "inputs": { "conditioning": ["7", 0] } },
+  "11": { "class_type": "KSampler", "_meta": { "title": "Bewerken" },
+          "inputs": { "model": ["1", 0], "seed": "{{seed}}", "steps": "{{stappen}}", "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+                      "positive": ["9", 0], "negative": ["10", 0], "latent_image": ["6", 0], "denoise": 1.0 } },
+  "12": { "class_type": "VAEDecode", "_meta": { "title": "Decoderen" },
+          "inputs": { "samples": ["11", 0], "vae": ["3", 0] } },
+  "13": { "class_type": "SaveImage", "_meta": { "title": "Opslaan" },
+          "inputs": { "images": ["12", 0], "filename_prefix": "jabasoft/flux_kontext" } }
+}

@@ -1,0 +1,312 @@
+{
+  "_jabasoft": {
+    "omschrijving": "Wan 2.2 A14B van beginbeeld naar eindbeeld (eindbeeld = laatste beeld), fase 1 van 2: de expert voor hoge ruis legt beweging en kader vast. Geeft een voorvertoning (de voorspelling van het eindbeeld, grof) en de tussenstand (.latent) waarmee wan22_a14b_flf2v_fase2 precies deze video afmaakt. Kwaliteit snel = 4-stappen-LoRA Lightning (2+2), goed = hoge ruis zonder LoRA met guidance 3.5 (3+3).",
+    "fps": 16,
+    "kwaliteit": {
+      "snel": {
+        "stappen": 4,
+        "wissel": 2,
+        "lora_hoog": 1.0,
+        "cfg_hoog": 1.0
+      },
+      "goed": {
+        "stappen": 6,
+        "wissel": 3,
+        "lora_hoog": 0.0,
+        "cfg_hoog": 3.5
+      }
+    },
+    "standaard": {
+      "negatief": "static, frozen, blurry, distorted, deformed, low quality, flicker, jitter, text, watermark",
+      "breedte": 832,
+      "hoogte": 480,
+      "seconden": 3,
+      "kwaliteit": "snel",
+      "fps": 16
+    }
+  },
+  "1": {
+    "class_type": "UnetLoaderGGUF",
+    "_meta": {
+      "title": "Expert hoge ruis"
+    },
+    "inputs": {
+      "unet_name": "HighNoise\\Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf"
+    }
+  },
+  "3": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "4-stappen-LoRA hoge ruis"
+    },
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "lora_name": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1\\high_noise_model.safetensors",
+      "strength_model": "{{lora_hoog}}"
+    }
+  },
+  "5": {
+    "class_type": "ModelSamplingSD3",
+    "_meta": {
+      "title": "Shift hoge ruis"
+    },
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "shift": 5.0
+    }
+  },
+  "7": {
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Tekst-encoder"
+    },
+    "inputs": {
+      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "wan",
+      "device": "default"
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Prompt"
+    },
+    "inputs": {
+      "clip": [
+        "7",
+        0
+      ],
+      "text": "{{prompt}}"
+    }
+  },
+  "9": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Negatief"
+    },
+    "inputs": {
+      "clip": [
+        "7",
+        0
+      ],
+      "text": "{{negatief}}"
+    }
+  },
+  "10": {
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "VAE"
+    },
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    }
+  },
+  "11": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Bronbeeld"
+    },
+    "inputs": {
+      "image": "{{bronbeeld}}"
+    }
+  },
+  "19": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Eindbeeld"
+    },
+    "inputs": {
+      "image": "{{eindbeeld}}"
+    }
+  },
+  "12": {
+    "class_type": "WanFirstLastFrameToVideo",
+    "_meta": {
+      "title": "Formaat"
+    },
+    "inputs": {
+      "end_image": [
+        "19",
+        0
+      ],
+      "positive": [
+        "8",
+        0
+      ],
+      "negative": [
+        "9",
+        0
+      ],
+      "vae": [
+        "10",
+        0
+      ],
+      "start_image": [
+        "11",
+        0
+      ],
+      "width": "{{breedte}}",
+      "height": "{{hoogte}}",
+      "length": "{{frames}}",
+      "batch_size": 1
+    }
+  },
+  "20": {
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "Ruis"
+    },
+    "inputs": {
+      "noise_seed": "{{seed}}"
+    }
+  },
+  "21": {
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "Sampler"
+    },
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "22": {
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "Schema"
+    },
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": "{{stappen}}",
+      "denoise": 1.0
+    }
+  },
+  "23": {
+    "class_type": "SplitSigmas",
+    "_meta": {
+      "title": "Splitsen"
+    },
+    "inputs": {
+      "sigmas": [
+        "22",
+        0
+      ],
+      "step": "{{wissel}}"
+    }
+  },
+  "24": {
+    "class_type": "CFGGuider",
+    "_meta": {
+      "title": "Guidance hoge ruis"
+    },
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "positive": [
+        "12",
+        0
+      ],
+      "negative": [
+        "12",
+        1
+      ],
+      "cfg": "{{cfg_hoog}}"
+    }
+  },
+  "25": {
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "Hoge ruis"
+    },
+    "inputs": {
+      "noise": [
+        "20",
+        0
+      ],
+      "guider": [
+        "24",
+        0
+      ],
+      "sampler": [
+        "21",
+        0
+      ],
+      "sigmas": [
+        "23",
+        0
+      ],
+      "latent_image": [
+        "12",
+        2
+      ]
+    }
+  },
+  "26": {
+    "class_type": "SaveLatent",
+    "_meta": {
+      "title": "Tussenstand bewaren"
+    },
+    "inputs": {
+      "samples": [
+        "25",
+        0
+      ],
+      "filename_prefix": "jabasoft/latents/wan22_a14b_flf2v"
+    }
+  },
+  "15": {
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "Voorvertoning decoderen"
+    },
+    "inputs": {
+      "samples": [
+        "25",
+        1
+      ],
+      "vae": [
+        "10",
+        0
+      ]
+    }
+  },
+  "16": {
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "Video"
+    },
+    "inputs": {
+      "images": [
+        "15",
+        0
+      ],
+      "fps": "{{fps}}"
+    }
+  },
+  "17": {
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "Opslaan"
+    },
+    "inputs": {
+      "video": [
+        "16",
+        0
+      ],
+      "filename_prefix": "jabasoft/voorvertoning/wan22_a14b_flf2v",
+      "format": "mp4",
+      "codec": "h264"
+    }
+  }
+}

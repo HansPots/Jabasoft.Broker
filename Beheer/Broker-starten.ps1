@@ -50,5 +50,9 @@ $env:ASPNETCORE_ENVIRONMENT = 'Development'
 Set-Location $project
 
 Schrijf 'Gestart.'
-& $exe --urls $basisUrl | Out-Null
-Schrijf "Gestopt (code $LASTEXITCODE)."
+# Wachten op het proces zelf, niet op zijn uitvoer: met "& $exe | Out-Null" bleef het script hangen als de broker
+# weg was maar een kindproces (beeldservice, ComfyUI) zijn uitvoer nog openhield. Dan bleef de taak op "Wordt
+# uitgevoerd" staan en kon de broker niet opnieuw gestart worden.
+$proces = Start-Process -FilePath $exe -ArgumentList '--urls', $basisUrl -NoNewWindow -PassThru
+$proces.WaitForExit()
+Schrijf "Gestopt (code $($proces.ExitCode))."
