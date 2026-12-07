@@ -86,6 +86,11 @@ builder.Services.AddHttpClient("comfy", c => c.Timeout = TimeSpan.FromMinutes(2)
 builder.Services.AddSingleton<ComfyBeheer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ComfyBeheer>());
 
+// De beeldservice van ImageFunn: beurten op de videokaart voor de beeldopdrachten van de Brug (BeeldBeurten), en
+// wanneer zijn beeldmodel plaats moet maken voor een taalmodel (BeeldKaart, ook gebruikt door RequestGate).
+builder.Services.AddSingleton<BeeldKaart>();
+builder.Services.AddSingleton<BeeldBeurten>();
+
 var app = builder.Build();
 
 var activity = app.Services.GetRequiredService<ActivityLog>();
@@ -111,7 +116,8 @@ app.Use(async (context, next) =>
         || path.StartsWith("/api/usage/models", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/comfy/status", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
+        || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
+        || path.StartsWith("/api/beurt/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
 
     if (stil)
     {
@@ -141,6 +147,7 @@ var StreamJson = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 app.MapGet("/health", () => Results.Ok());
 
 app.MapComfy();
+app.MapBeurten();
 
 // Alles na dit volgnummer. De afnemer onthoudt het hoogste dat hij zag en
 // geeft dat de volgende keer mee, zodat hij niets dubbel binnenkrijgt.

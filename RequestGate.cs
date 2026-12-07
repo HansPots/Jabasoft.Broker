@@ -29,7 +29,7 @@ namespace Jabasoft.Broker;
 /// the reachability probe, so multiple apps asking around the same time
 /// share one cached result instead of each hitting the LLM server.
 /// </summary>
-internal sealed class RequestGate(ProviderClient providerClient, IConfiguration configuration)
+internal sealed class RequestGate(ProviderClient providerClient, IConfiguration configuration, BeeldKaart beeldKaart)
 {
     /// <summary>Statisch: LmStudioContext (ook statisch) moet kunnen vragen wie er op een model zit.</summary>
     private static readonly ConcurrentDictionary<string, Server> Servers = new();
@@ -261,6 +261,11 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
             try
             {
                 opBeurt?.Invoke();
+                if (model is not null)
+                {
+                    await beeldKaart.MaakVrijAsync(cancellationToken); // een taalmodel: het beeldmodel eruit
+                }
+
                 return await action();
             }
             catch (AlleenNodigException) when (!alleen)
@@ -301,6 +306,11 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
             try
             {
                 opBeurt?.Invoke();
+                if (model is not null)
+                {
+                    await beeldKaart.MaakVrijAsync(cancellationToken);
+                }
+
                 var stroom = action().WithCancellation(cancellationToken).GetAsyncEnumerator();
                 await using (stroom)
                 {

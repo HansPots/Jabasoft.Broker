@@ -30,6 +30,7 @@ internal sealed class BeeldTools(
     AiSettingsStore settings,
     RequestGate gate,
     AiWachtrij wachtrij,
+    BeeldKaart kaart,
     ActivityLog log)
 {
     // Niet "localhost": uvicorn luistert alleen op 127.0.0.1 en dan kost ::1 eerst 2 seconden (zie ImageServiceClient).
@@ -57,9 +58,13 @@ internal sealed class BeeldTools(
 
         var vraag = wachtrij.Aanmelden("MCP", "Tekenen", "ImageFunn", "beeld", ct);
         string? fout = "Afgebroken.";
+        var heeftService = false;
 
         try
         {
+            // Eerst de beeldservice (hij doet één opdracht tegelijk), dan de videokaart - zie BeeldKaart.
+            await kaart.Service.WaitAsync(vraag.Token);
+            heeftService = true;
             var resultaat = await gate.RunGatedAsync(
                 AiProvider.LmStudio,
                 settings.Current.LmStudio.Url,
@@ -79,6 +84,11 @@ internal sealed class BeeldTools(
         }
         finally
         {
+            if (heeftService)
+            {
+                kaart.Service.Release();
+            }
+
             wachtrij.Afronden(vraag, fout);
         }
     }

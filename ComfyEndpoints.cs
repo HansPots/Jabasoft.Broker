@@ -8,8 +8,10 @@ namespace Jabasoft.Broker;
 /// <item>POST /api/comfy/taak — { werkstroom, invoer: { bronbeeld, prompt, seconden, … }, applicatie, onderdeel } → de taak.</item>
 /// <item>GET  /api/comfy/taak/{id} — stand, voortgang, bestanden of fout.</item>
 /// <item>POST /api/comfy/taak/{id}/annuleren — uit de wachtrij, of ComfyUI onderbreken.</item>
-/// <item>POST /api/comfy/werkplaats/openen — kaart vrij, ComfyUI starten; geeft het adres van de app.</item>
-/// <item>POST /api/comfy/werkplaats/sluiten — ComfyUI stoppen, kaart weer vrij.</item>
+/// <item>POST /api/comfy/werkplaats/openen — kaart vrij, ComfyUI starten; geeft het adres van de app. Wordt er al
+/// geopend, dan wacht de aanvraag mee.</item>
+/// <item>POST /api/comfy/werkplaats/sluiten — ComfyUI stoppen, kaart weer vrij. Met ?alleenEigen=true blijft een
+/// werkplaats waar nog iemand om vroeg open.</item>
 /// </list>
 /// </summary>
 internal static class ComfyEndpoints
@@ -40,7 +42,7 @@ internal static class ComfyEndpoints
             return gelukt ? Results.Ok(new { adres = tekst }) : Results.Problem(tekst, statusCode: 503);
         });
 
-        app.MapPost("/api/comfy/werkplaats/sluiten", (ComfyBeheer comfy) =>
-            Results.Ok(new { gesloten = comfy.SluitWerkplaats() }));
+        app.MapPost("/api/comfy/werkplaats/sluiten", (ComfyBeheer comfy, bool? alleenEigen) =>
+            Results.Ok(new { gesloten = comfy.SluitWerkplaats(alleenEigen == true) }));
     }
 }

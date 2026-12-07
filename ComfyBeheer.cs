@@ -54,6 +54,13 @@ internal sealed class ComfyBeheer(
     private int _werkplaatsTaken;
 
     private TaskCompletionSource? _werkplaatsSluiten;
+
+    /// <summary>De lopende (of laatste) opening: null als resultaat = open, anders de foutmelding.</summary>
+    private TaskCompletionSource<string?>? _werkplaatsOpening;
+
+    /// <summary>Meer dan één aanvrager heeft om deze werkplaats gevraagd: een film sluit hem dan niet.</summary>
+    private bool _werkplaatsGedeeld;
+
     private DateTimeOffset? _werkplaatsSinds;
     private DateTimeOffset? _laatsteActiviteit;
     private bool _buitenomBezig;
@@ -123,13 +130,17 @@ internal sealed class ComfyBeheer(
         {
             if (WerkplaatsOpen)
             {
-                // De werkplaats heeft de beurt al en ComfyUI draait: rechtstreeks erheen, niet stoppen na afloop.
+                // De werkplaats heeft de beurt al en ComfyUI draait: rechtstreeks erheen, niet stoppen na afloop. De taak
+                // blijft "wachtend" tot ComfyUI eraan begint: in zijn wachtrij kan nog ander werk voor hem staan.
                 Interlocked.Increment(ref _werkplaatsTaken);
                 try
                 {
-                    wachtrij.Begonnen(vraag);
-                    taak.Begonnen();
-                    await DraaiAsync(taak, verzoek, vraag);
+                    await DraaiAsync(taak, verzoek, vraag, bijStart: () =>
+                    {
+                        wachtrij.Begonnen(vraag);
+                        taak.Begonnen();
+                        taak.Stand = "Bezig";
+                    });
                 }
                 finally
                 {
@@ -192,7 +203,7 @@ internal sealed class ComfyBeheer(
     }
 
     /// <summary>Vult het sjabloon in, stuurt het naar ComfyUI, volgt de voortgang en zet de uitvoer in de taak.</summary>
-    private async Task DraaiAsync(ComfyTaak taak, ComfyTaakVerzoek verzoek, AiWachtrij.Vraag vraag)
+    private async Task DraaiAsync(ComfyTaak taak, ComfyTaakVerzoek verzoek, AiWachtrij.Vraag vraag, Action? bijStart = null)
     {
         var ct = vraag.Token;
         var http = httpClients.CreateClient("comfy");
@@ -222,14 +233,14 @@ internal sealed class ComfyBeheer(
 
         using var tijd = CancellationTokenSource.CreateLinkedTokenSource(ct);
         tijd.CancelAfter(MaxTaakTijd);
-        using var afbreken = ct.Register(() => _ = OnderbreekAsync());
+        using var afbreken = ct.Register(() => _ = OnderbreekAsync(promptId));
         try
         {
-            await VolgAsync(ws, promptId, taak, vraag, titels, tijd.Token);
+            await VolgAsync(ws, promptId, taak, vraag, titels, bijStart, tijd.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            await OnderbreekAsync();
+            await OnderbreekAsync(promptId);
             throw new InvalidOperationException($"De taak duurde langer dan {MaxTaakTijd.TotalMinutes:0} minuten en is afgebroken.");
         }
 
@@ -263,7 +274,7 @@ internal sealed class ComfyBeheer(
 
     /// <summary>Leest de berichten van ComfyUI tot deze opdracht klaar of mislukt is.</summary>
     private async Task VolgAsync(ClientWebSocket ws, string promptId, ComfyTaak taak, AiWachtrij.Vraag vraag,
-        IReadOnlyDictionary<string, string> titels, CancellationToken ct)
+        IReadOnlyDictionary<string, string> titels, Action? bijStart, CancellationToken ct)
     {
         var buffer = new byte[64 * 1024];
         var bericht = new MemoryStream();
@@ -297,6 +308,9 @@ internal sealed class ComfyBeheer(
 
             switch (doc?["type"]?.GetValue<string>())
             {
+                case "execution_start":
+                    bijStart?.Invoke();
+                    break;
                 case "executing" when (data?["node"]) is null:
                     return; // klaar
                 case "executing":
@@ -506,16 +520,27 @@ internal sealed class ComfyBeheer(
         return JsonNode.Parse(tekst)?["name"]?.GetValue<string>() ?? throw new InvalidOperationException("ComfyUI gaf het bronbeeld geen naam.");
     }
 
-    private async Task OnderbreekAsync()
+    /// <summary>
+    /// Haalt één opdracht uit de wachtrij van ComfyUI, of onderbreekt hem als hij al rekent. Alleen deze: werk dat in de
+    /// werkplaats loopt of ervoor staat, blijft ongemoeid. Eerst uit de rij, dan onderbreken, zodat een opdracht die
+    /// daartussen begint ook stopt.
+    /// </summary>
+    private async Task OnderbreekAsync(string promptId)
     {
         try
         {
-            using var _ = await httpClients.CreateClient("comfy").PostAsync(Adres + "/interrupt", null, CancellationToken.None);
+            var http = httpClients.CreateClient("comfy");
+            using var uitDeRij = await http.PostAsync(Adres + "/queue",
+                Json(new JsonObject { ["delete"] = new JsonArray(promptId) }), CancellationToken.None);
+            using var onderbroken = await http.PostAsync(Adres + "/interrupt",
+                Json(new JsonObject { ["prompt_id"] = promptId }), CancellationToken.None);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             // Draait al niet meer.
         }
+
+        static StringContent Json(JsonObject inhoud) => new(inhoud.ToJsonString(), Encoding.UTF8, "application/json");
     }
 
     private void RuimTakenOp()
@@ -534,27 +559,51 @@ internal sealed class ComfyBeheer(
     /// <summary>
     /// Opent de werkplaats: wacht op de beurt (de kaart voor zich alleen), maakt de kaart vrij en start ComfyUI.
     /// Geeft terug wanneer ComfyUI klaarstaat (of een fout); de beurt blijft vastgehouden tot <see cref="SluitWerkplaats"/>.
+    /// Wordt er al geopend, dan wacht deze aanvraag op dezelfde opening (een film en de gebruiker kunnen er tegelijk om
+    /// vragen). Vraagt een tweede erom, dan is de werkplaats gedeeld.
     /// </summary>
     public async Task<(bool Gelukt, string Tekst)> OpenWerkplaatsAsync(CancellationToken ct)
     {
         TaskCompletionSource<string?> open;
+        TaskCompletionSource sluiten;
+        var eerste = false;
         lock (_slot)
         {
             if (WerkplaatsOpen)
             {
+                _werkplaatsGedeeld = true;
                 return (true, Adres);
             }
 
-            if (_werkplaatsSluiten is { Task.IsCompleted: false })
+            if (_werkplaatsSluiten is { Task.IsCompleted: false } && _werkplaatsOpening is { } lopend)
             {
-                return (false, "De werkplaats wordt al geopend; even geduld.");
+                _werkplaatsGedeeld = true;
+                open = lopend;
+                sluiten = _werkplaatsSluiten;
             }
-
-            _werkplaatsSluiten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            open = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            else
+            {
+                eerste = true;
+                _werkplaatsGedeeld = false;
+                sluiten = _werkplaatsSluiten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                open = _werkplaatsOpening = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
         }
 
-        var sluiten = _werkplaatsSluiten;
+        if (eerste)
+        {
+            BeheerWerkplaats(open, sluiten);
+        }
+
+        var uitkomst = await open.Task.WaitAsync(ct);
+        return uitkomst is null ? (true, Adres) : (false, uitkomst);
+    }
+
+    /// <summary>
+    /// De werkplaats op de achtergrond: in de wachtrij, ComfyUI starten, de beurt vasthouden tot <paramref name="sluiten"/>
+    /// afgaat. <paramref name="open"/> krijgt null zodra hij klaarstaat, anders de foutmelding.
+    /// </summary>
+    private void BeheerWerkplaats(TaskCompletionSource<string?> open, TaskCompletionSource sluiten) =>
         _ = Task.Run(async () =>
         {
             var vraag = wachtrij.Aanmelden("Brug", "ComfyUI-werkplaats", "ComfyUI", "werkplaats", CancellationToken.None);
@@ -611,12 +660,17 @@ internal sealed class ComfyBeheer(
             }
         }, CancellationToken.None);
 
-        var uitkomst = await open.Task.WaitAsync(ct);
-        return uitkomst is null ? (true, Adres) : (false, uitkomst);
+    /// <summary>
+    /// Sluit de werkplaats: ComfyUI stopt (als de broker hem startte) en de kaart is weer vrij voor de rest. Met
+    /// <paramref name="alleenEigen"/> (een film die na afloop opruimt) blijft een gedeelde werkplaats open.
+    /// </summary>
+    public bool SluitWerkplaats(bool alleenEigen = false)
+    {
+        lock (_slot)
+        {
+            return !(alleenEigen && _werkplaatsGedeeld) && (_werkplaatsSluiten?.TrySetResult() ?? false);
+        }
     }
-
-    /// <summary>Sluit de werkplaats: ComfyUI stopt (als de broker hem startte) en de kaart is weer vrij voor de rest.</summary>
-    public bool SluitWerkplaats() => _werkplaatsSluiten?.TrySetResult() ?? false;
 
     // ------------------------------------------------------------------ meekijken (vangnet)
 

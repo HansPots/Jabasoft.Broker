@@ -42,6 +42,12 @@ internal sealed class AiWachtrij
     {
         lock (_slot)
         {
+            // Net geannuleerd terwijl de beurt of het startbericht binnenkwam: dat blijft zo.
+            if (vraag.Status == WachtrijStatus.Geannuleerd)
+            {
+                return;
+            }
+
             vraag.Status = WachtrijStatus.Bezig;
             vraag.Gestart = DateTimeOffset.Now;
         }
