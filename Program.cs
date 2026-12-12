@@ -456,7 +456,9 @@ app.MapGet("/api/hermes", async (HermesConfigStore hermes, CancellationToken ct)
     Results.Ok(await hermes.LeesAsync(ct)));
 
 app.MapPut("/api/hermes", async (HermesInstelling instelling, HermesConfigStore hermes, CancellationToken ct) =>
-    Results.Ok(await hermes.BewaarAsync(instelling, ct)));
+    await hermes.WeigeringAsync(instelling, ct) is { } weigering
+        ? Results.Text(weigering, statusCode: StatusCodes.Status400BadRequest)
+        : Results.Ok(await hermes.BewaarAsync(instelling, ct)));
 
 // --- Goose -----------------------------------------------------------------
 // Voor de Goose-kaart in Jabasoft: welk Jabasoft-model Goose gebruikt.

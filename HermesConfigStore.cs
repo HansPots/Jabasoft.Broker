@@ -207,6 +207,25 @@ internal sealed class HermesConfigStore(IHttpClientFactory httpClients, AiSettin
             ? waarde
             : HermesStatus.StandaardMaxContext;
 
+    /// <summary>
+    /// Waarom <paramref name="nieuw"/> niet bewaard mag worden, of null als het kan: een lokaal model dat minder
+    /// context aankan dan Hermes eist, geeft bij elke vraag een fout (zie HermesProxy). Een onbekend model (cloud,
+    /// of de server is even niet bereikbaar) gaat gewoon door.
+    /// </summary>
+    public async Task<string?> WeigeringAsync(HermesInstelling nieuw, CancellationToken ct)
+    {
+        var gekozen = new[] { IsLokaal(nieuw.Provider) ? nieuw.Model.Trim() : string.Empty, nieuw.LokaalModel.Trim() };
+        var teKlein = (await LokaleModellenAsync(ct))
+            .Where(m => m.MaxContext > 0 && m.MaxContext < HermesStatus.MinimaleContext)
+            .Where(m => gekozen.Contains(m.Naam, StringComparer.OrdinalIgnoreCase))
+            .Select(m => $"{m.Naam} kan maar {m.MaxContext:N0} tokens context aan")
+            .ToList();
+
+        return teKlein.Count == 0
+            ? null
+            : $"{string.Join(" en ", teKlein)}; Hermes heeft er minstens {HermesStatus.MinimaleContext:N0} nodig. Kies een ander model.";
+    }
+
     public async Task<HermesStatus> BewaarAsync(HermesInstelling nieuw, CancellationToken ct)
     {
         if (!Directory.Exists(HermesMap))
