@@ -37,6 +37,19 @@ internal static class LmStudioContext
     private sealed record Geladen(string Identifier, int Context, bool Handmatig);
 
     /// <summary>
+    /// Per model de context waarmee het het liefst geladen wordt: de grootste die op deze machine nog in het
+    /// videogeheugen past (zie LmStudio:VasteContext in appsettings.json). Een model dat hier niet staat krijgt
+    /// gewoon de context die de aanvraag nodig heeft.
+    /// </summary>
+    private static IReadOnlyDictionary<string, int> _vasteContext = new Dictionary<string, int>();
+
+    public static void ZetVasteContext(IConfiguration sectie) =>
+        _vasteContext = sectie.GetChildren().ToDictionary(
+            regel => regel.Key,
+            regel => int.TryParse(regel.Value, out var context) ? context : 0,
+            StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Zorgt dat het model geladen staat met minstens deze context. Beheerd = true als dat is geregeld (of al zo was),
     /// false als we er niets aan kunnen doen; de aanroeper gaat dan gewoon door zonder opnieuw te proberen.
     /// Fout is gevuld als `lms` het model probeerde te laden en dat mislukte - dan heeft doorgaan geen zin, LM Studio
@@ -64,7 +77,9 @@ internal static class LmStudioContext
                     : throw new RequestGate.AlleenNodigException();
             }
 
-            if (geladen is not null && Past(geladen, context))
+            var vast = _vasteContext.GetValueOrDefault(model);
+
+            if (geladen is not null && Past(geladen, context, vast))
             {
                 // Het model staat goed, maar er kan nog een ander naast staan (bijvoorbeeld door een programma
                 // buiten de broker om geladen): ook dan dat andere eruit.
@@ -90,7 +105,14 @@ internal static class LmStudioContext
             // videogeheugen tot Ollama het na 5 minuten zelf opruimt.
             await OllamaContext.OntlaadOnzeAsync(cancellationToken);
 
-            var (gelukt, uitvoer) = await LeesAsync($"load \"{model}\" -c {context} --ttl {OntlaadNaSeconden} -y", cancellationToken, metFouten: true);
+            // Eerst de vaste (grotere) context van dit model. Lukt dat niet, bijvoorbeeld omdat een ander programma
+            // videogeheugen gebruikt, dan alsnog met alleen wat deze aanvraag nodig heeft.
+            if (vast > context && (await LaadAsync(model, vast, cancellationToken)).Gelukt)
+            {
+                return (true, null);
+            }
+
+            var (gelukt, uitvoer) = await LaadAsync(model, context, cancellationToken);
             return gelukt ? (true, null) : (false, Laadfout(model, uitvoer));
         }
         catch (OperationCanceledException)
@@ -108,10 +130,6 @@ internal static class LmStudioContext
         }
     }
 
-    /// <summary>
-    /// Is het geladen model goed genoeg? Te klein: nooit. Te groot: alleen een model dat wij (of LM Studio zelf)
-    /// geladen hebben wordt kleiner herladen; een handmatig geladen model laten we staan.
-    /// </summary>
     /// <summary>
     /// Haalt alle modellen uit LM Studio - om de videokaart vrij te maken voor iets anders (tekenen via de
     /// beeldservice van ImageFunn, zie BeeldTools). Zonder `lms` gebeurt er niets.
@@ -232,15 +250,23 @@ internal static class LmStudioContext
         }
     }
 
-    private static bool Past(Geladen geladen, int nodig)
+    /// <summary>
+    /// Is het geladen model goed genoeg? Te klein: nooit. Te groot: alleen een model dat wij (of LM Studio zelf)
+    /// geladen hebben wordt kleiner herladen; een handmatig geladen model laten we staan. Tot de vaste context van
+    /// het model (<paramref name="vast"/>) is niets te groot.
+    /// </summary>
+    private static bool Past(Geladen geladen, int nodig, int vast)
     {
         if (geladen.Context < nodig)
         {
             return false;
         }
 
-        return geladen.Handmatig || geladen.Context <= Math.Max(nodig * 2, 4096);
+        return geladen.Handmatig || geladen.Context <= Math.Max(Math.Max(nodig * 2, 4096), vast);
     }
+
+    private static Task<(bool Gelukt, string Uitvoer)> LaadAsync(string model, int context, CancellationToken cancellationToken) =>
+        LeesAsync($"load \"{model}\" -c {context} --ttl {OntlaadNaSeconden} -y", cancellationToken, metFouten: true);
 
     private static async Task<Geladen?> ZoekGeladenAsync(string model, CancellationToken cancellationToken)
     {

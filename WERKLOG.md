@@ -16,3 +16,19 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 ```
 
 ---
+
+## 2026-12-13 — Vaste context per model (0.1.0.43)
+- Wie: Claude
+- Tak: model/2026-12-13-context-per-model
+- Opdracht: "Ik wil nog steeds 1 model tegelijk geladen hebben. (...) Het onderste uit de kan per model."
+- Gedaan: de broker laadt een model meteen met de grootste context die op de RTX 4070 SUPER + 2060 past
+  (LM Studio op "Priority order"). Lukt dat niet, dan met wat de aanvraag nodig heeft. Een langer gesprek binnen
+  die grens herlaadt niet meer. Nog steeds één groot model tegelijk.
+- Bestanden: LmStudioContext.cs, Program.cs, appsettings.json (LmStudio:VasteContext), Jabasoft.Broker.csproj
+- Gebouwd: ja (naar een aparte map, omdat de broker draaide)
+- Getest: ZorgVoorAsync echt tegen LM Studio gedraaid (vaste context, niet herladen, terugvallen, model zonder
+  vaste context). De broker zelf is niet gestart.
+- Twijfels: de waarden gelden voor deze twee videokaarten en "Priority order"; bij een andere verdeling of kaart
+  opnieuw meten. qwen3.8-27b en magistral-small blijven onder de 64K die Hermes vraagt.
+
+---

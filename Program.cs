@@ -93,6 +93,9 @@ builder.Services.AddSingleton<BeeldBeurten>();
 
 var app = builder.Build();
 
+// De grootste context per model die op deze machine in het videogeheugen past - zie LmStudioContext.
+LmStudioContext.ZetVasteContext(app.Configuration.GetSection("LmStudio:VasteContext"));
+
 var activity = app.Services.GetRequiredService<ActivityLog>();
 activity.Add("broker", "Broker gestart");
 
