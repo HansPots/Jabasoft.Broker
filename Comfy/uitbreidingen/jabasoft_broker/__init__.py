@@ -5,7 +5,7 @@ De lijst wordt bij elke aanvraag opnieuw uit de werkstromen gelezen, ingedeeld a
 Er komen geen modellen bij op schijf. web/broker.js zorgt dat slepen uit de map het juiste laadblok maakt.
 
 ComfyUI vindt deze map via extra_model_paths.yaml (custom_nodes). Gemaakt voor de vastgezette versie van ComfyUI
-(zie D:\\AI\\ComfyUI\\versies.txt): na een update opnieuw proberen.
+(zie C:\\Ai\\ComfyUI\\versies.txt): na een update opnieuw proberen.
 """
 
 from __future__ import annotations

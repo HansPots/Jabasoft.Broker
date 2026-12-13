@@ -1,6 +1,6 @@
 # Jabasoft.Broker — regels voor lokale AI (Goose, Hermes)
 
-Dit project hoort bij Jabasoft. De volledige regels staan in `D:\Repos\Jabasoft.Brug\AGENTS.md`; lees die
+Dit project hoort bij Jabasoft. De volledige regels staan in `C:\Repos\Jabasoft.Brug\AGENTS.md`; lees die
 eerst. Ze gelden hier ook, met deze verschillen:
 
 - Hoofdtak is `feature/een-applicatie`: maak je eigen tak daarvandaan

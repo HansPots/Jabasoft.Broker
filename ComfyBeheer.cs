@@ -11,7 +11,7 @@ using Jabasoft.Base.Logging;
 namespace Jabasoft.Broker;
 
 /// <summary>
-/// ComfyUI (D:\AI\ComfyUI, alleen op 127.0.0.1:8188) als motor voor zware beeld- en videomodellen, met de broker als
+/// ComfyUI (C:\Ai\ComfyUI, alleen op 127.0.0.1:8188) als motor voor zware beeld- en videomodellen, met de broker als
 /// regelaar van de videokaart. Zie Obsidian "ComfyUI via de broker — plan", fase 2. Drie manieren waarop ComfyUI de
 /// kaart krijgt:
 ///
@@ -67,7 +67,7 @@ internal sealed class ComfyBeheer(
     private bool _draaitBuitenom;
 
     /// <summary>De map van ComfyUI (met main.py en .venv); te wijzigen met ComfyUI:Map.</summary>
-    public string Map => configuration["ComfyUI:Map"] is { Length: > 0 } eigen ? eigen : @"D:\AI\ComfyUI";
+    public string Map => configuration["ComfyUI:Map"] is { Length: > 0 } eigen ? eigen : @"C:\Ai\ComfyUI";
 
     /// <summary>De werkstroom-sjablonen, naast de broker: Comfy\werkstromen\{naam}.json.</summary>
     public static string WerkstroomMap => Path.Combine(AppContext.BaseDirectory, "Comfy", "werkstromen");
