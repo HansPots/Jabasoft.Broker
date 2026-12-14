@@ -100,7 +100,7 @@ internal sealed class BeeldService(
     /// Zorgt dat de service draait, met de code van nu, de uitvoermap van de Brug en het gevraagde model: een ander
     /// geladen model laat hij eerst los (het proces stopt daarbij), anders stapelt het werkgeheugen op.
     /// </summary>
-    public async Task KlaarZettenAsync(string model, CancellationToken ct)
+    public async Task KlaarZettenAsync(string? model, CancellationToken ct)
     {
         var uitvoer = UitvoerMap;
         var gezond = await GezondheidAsync(ct);
@@ -108,8 +108,9 @@ internal sealed class BeeldService(
         {
             var verouderd = g.Versie != CodeVersie() || !ZelfdeMap(g.Uitvoer, uitvoer);
             // Zonder modelkeuze gebruikt de service zijn standaardmodel; ook dat kan een ander zijn dan er geladen is.
-            var gevraagd = model.Length > 0 ? model : g.Standaard;
-            var anderModel = g.ModelGeladen && g.BeeldModel != gevraagd;
+            // Null = het geladen model doet er niet toe (vergroten heeft een eigen klein netwerk).
+            var gevraagd = model is { Length: > 0 } ? model : g.Standaard;
+            var anderModel = model is not null && g.ModelGeladen && g.BeeldModel != gevraagd;
             if (!verouderd && !anderModel)
             {
                 return;
@@ -150,6 +151,100 @@ internal sealed class BeeldService(
         using var doc = JsonDocument.Parse(tekst);
         return doc.RootElement.GetProperty("job_id").GetString()
             ?? throw new InvalidOperationException("De beeldservice gaf geen job-id terug.");
+    }
+
+    /// <summary>Plaatst een opdracht zoals de aanvrager hem samenstelde (JSON van de beeldservice) en geeft het job-id terug.</summary>
+    public async Task<string> PlaatsRuwAsync(string opdracht, CancellationToken ct)
+    {
+        using var inhoud = new StringContent(opdracht, System.Text.Encoding.UTF8, "application/json");
+        using var antwoord = await Http.PostAsync(BeeldKaart.ServiceUrl + "/jobs", inhoud, ct);
+        var tekst = await antwoord.Content.ReadAsStringAsync(ct);
+        if (!antwoord.IsSuccessStatusCode)
+        {
+            throw new BeeldOpdrachtMislukt("De beeldservice weigerde de opdracht: " + tekst.Trim());
+        }
+
+        using var doc = JsonDocument.Parse(tekst);
+        return doc.RootElement.GetProperty("job_id").GetString()
+            ?? throw new InvalidOperationException("De beeldservice gaf geen job-id terug.");
+    }
+
+    /// <summary>
+    /// Volgt een opdracht van welke soort ook (een film kan uren duren) en geeft elke stand door. True = hij loopt nog
+    /// maar heeft de kaart niet meer nodig (een film na zijn sleutelbeelden); alleen zonder <paramref name="totHetEind"/>.
+    /// False = klaar. Bij annuleren stopt de opdracht en komt zijn eindstand nog door.
+    /// </summary>
+    public async Task<bool> VolgOpdrachtAsync(string jobId, Action<ServiceStand> stand, bool totHetEind, CancellationToken ct)
+    {
+        var gemist = 0;
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(Kijkinterval, ct);
+                ServiceStand nu;
+                try
+                {
+                    nu = await LeesOpdrachtAsync(jobId, ct);
+                    gemist = 0;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException || ex is TaskCanceledException && !ct.IsCancellationRequested)
+                {
+                    if (++gemist >= 5)
+                    {
+                        throw new InvalidOperationException("De beeldservice is tijdens de opdracht gestopt, waarschijnlijk doordat het geheugen vol raakte.");
+                    }
+
+                    continue;
+                }
+
+                stand(nu);
+                switch (nu.Status)
+                {
+                    case "klaar":
+                        return false;
+                    case "mislukt":
+                        throw new BeeldOpdrachtMislukt(nu.Fout ?? "De beeldopdracht is mislukt.");
+                }
+
+                if (nu.KaartVrij && !totHetEind)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // De kaart pas teruggeven als de service echt gestopt is; de eindstand bewaart wat al gemaakt is.
+            await StopOpdrachtAsync(jobId);
+            try
+            {
+                using var tijd = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                stand(await LeesOpdrachtAsync(jobId, tijd.Token));
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or KeyNotFoundException)
+            {
+                // Service weg of te traag.
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<ServiceStand> LeesOpdrachtAsync(string jobId, CancellationToken ct)
+    {
+        var json = await Http.GetStringAsync($"{BeeldKaart.ServiceUrl}/jobs/{jobId}", ct);
+        using var doc = JsonDocument.Parse(json);
+        var wortel = doc.RootElement;
+        return new ServiceStand(
+            wortel.GetProperty("status").GetString() ?? "",
+            Tekst(wortel, "stap") ?? "",
+            wortel.TryGetProperty("voortgang", out var v) && v.TryGetDouble(out var deel) ? deel : 0,
+            wortel.TryGetProperty("kaart_vrij", out var k) && k.ValueKind == JsonValueKind.True,
+            Tekst(wortel, "foutmelding"),
+            Tekst(wortel, "bestand"),
+            wortel.TryGetProperty("seed", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var seed) ? seed : null,
+            json);
     }
 
     /// <summary>Volgt de opdracht tot hij klaar is en geeft het pad van het beeld terug. Bij annuleren stopt de opdracht.</summary>
@@ -361,6 +456,10 @@ internal sealed class BeeldService(
     private static bool ZelfdeMap(string? a, string b) =>
         a is not null && string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 }
+
+/// <summary>De stand van een opdracht bij de beeldservice; <paramref name="Json"/> is het hele antwoord.</summary>
+internal sealed record ServiceStand(
+    string Status, string Stap, double Voortgang, bool KaartVrij, string? Fout, string? Bestand, int? Seed, string Json);
 
 /// <summary>Een fout van de opdracht zelf (de service meldt hem): de wachtrij gaat gewoon door.</summary>
 internal sealed class BeeldOpdrachtMislukt(string melding) : Exception(melding);

@@ -20,7 +20,9 @@ internal sealed partial class BeeldWachtrij
     private static string Sleutel(BeeldOpdrachtRegel o) => o.Soort switch
     {
         BeeldOpdrachtRegel.Video => "video",
-        BeeldOpdrachtRegel.Beeld => "beeld:" + o.Model,
+        BeeldOpdrachtRegel.Comfy => "comfy:" + o.Details.Werkstroom,
+        BeeldOpdrachtRegel.Film => "film",
+        BeeldOpdrachtRegel.Beeld or BeeldOpdrachtRegel.Service => "beeld:" + o.Model,
         _ => "taal:" + o.Model,
     };
 

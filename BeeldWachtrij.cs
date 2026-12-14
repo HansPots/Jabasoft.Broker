@@ -7,27 +7,33 @@ namespace Jabasoft.Broker;
 /// Hoe de beeldwachtrij ervoor staat: gepauzeerd of niet, en alle opdrachten op volgorde. <paramref name="Gemengd"/>
 /// zegt dat deze broker ook video's, prompts en beschrijvingen aanneemt: een oudere zou die als beeld tekenen.
 /// </summary>
-internal sealed record BeeldWachtrijStand(bool Gepauzeerd, IReadOnlyList<BeeldOpdrachtRegel> Opdrachten, bool Gemengd = true);
+internal sealed record BeeldWachtrijStand(bool Gepauzeerd, IReadOnlyList<BeeldOpdrachtRegel> Opdrachten, bool Gemengd = true, bool Film = true);
+
+/// <summary>De stand van één opdracht; <paramref name="Resultaat"/> is bij een service-opdracht het antwoord van de beeldservice.</summary>
+internal sealed record BeeldOpdrachtStand(string Status, string? Melding, double Voortgang, string? JobId, string? Bestand, string? Resultaat);
 
 /// <summary>
-/// De beeldwachtrij van de broker: losse beelden, video's, prompts en beschrijvingen van de Brug, Hermes en Claude in
-/// één rij, die ook doorloopt als de Brug dicht is. Wat elke soort doet staat in BeeldWachtrij.Soorten.cs. De planner
-/// kiest telkens de volgende opdracht:
+/// De beeldwachtrij van de broker: beelden, video's, films, prompts en beschrijvingen van de Brug, Hermes en Claude in
+/// één rij, die ook doorloopt als de Brug dicht is. Wat elke soort doet staat in BeeldWachtrij.Soorten.cs en
+/// BeeldWachtrij.Film.cs. De planner kiest telkens de volgende opdracht:
 /// <list type="number">
 /// <item>van de applicatie met voorrang;</item>
-/// <item>waar iemand op zit te wachten (alles wat niet de reeks van de Brug is);</item>
+/// <item>waar iemand op zit te wachten (een knop in de Brug, en alles wat niet de reeks van de Brug is);</item>
 /// <item>voor het model dat al geladen is (als "per model groeperen" aan staat);</item>
 /// <item>moet er toch van model gewisseld worden, dan eerst een wachtende prompt;</item>
 /// <item>op volgorde van de lijst.</item>
 /// </list>
 /// De gekozen opdracht vraagt de beurt op de videokaart (<see cref="RequestGate"/>) en staat dan in Nu bezig. Komt er
 /// intussen iets binnen dat voor moet, dan ziet hij van die beurt af en kiest opnieuw.
-/// Na een herstart van de broker komt een wachtende reeks gepauzeerd terug.
+/// Na een herstart van de broker komt een wachtende reeks gepauzeerd terug. Een knop in de Brug ("direct") loopt ook
+/// als de reeks stilstaat, en vervalt als niemand er meer naar vraagt terwijl hij nog wacht.
 /// </summary>
 internal sealed partial class BeeldWachtrij : BackgroundService
 {
     private const string Reeks = "Brug";
     private const int MaxStoringenAchtereen = 2;
+    private static readonly TimeSpan MaxStilte = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan BewaarDirect = TimeSpan.FromHours(1);
 
     private readonly BeeldOpdrachtStore _store;
     private readonly BeeldService _service;
@@ -44,6 +50,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
     private readonly Lock _slot = new();
     private readonly List<BeeldOpdrachtRegel> _lijst;
     private readonly Dictionary<string, TaskCompletionSource<BeeldOpdrachtRegel>> _wachters = [];
+    /// <summary>Wanneer de Brug voor het laatst naar een directe opdracht vroeg.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _gevraagd = [];
     private readonly SemaphoreSlim _sein = new(0, 1);
 
     private bool _gepauzeerd;
@@ -85,7 +93,7 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         _lijst = store.Laad();
         foreach (var o in _lijst.Where(o => o.Status is BeeldOpdrachtRegel.Wachtend or BeeldOpdrachtRegel.Bezig).ToList())
         {
-            if (o.Applicatie == Reeks)
+            if (o.Applicatie == Reeks && !o.Details.Direct)
             {
                 o.Status = BeeldOpdrachtRegel.Wachtend;
                 o.Melding = null;
@@ -111,13 +119,14 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         var opVoorrang = _gate.WachtOpVoorrang();
         lock (_slot)
         {
-            var lijst = _lijst.Select(o => new BeeldOpdrachtRegel
+            // Een afgehandelde directe opdracht staat niet meer in de lijst: het scherm dat erom vroeg toont het resultaat.
+            var lijst = _lijst.Where(o => !o.Details.Direct || Loopt(o)).Select(o => new BeeldOpdrachtRegel
             {
                 Id = o.Id,
                 Soort = o.Soort,
-                // De vraag aan het model hoeft niet bij elke peiling mee.
-                Details = o.Details with { Berichten = null },
-                Resultaat = o.Resultaat,
+                // De vraag aan het model en de opdracht voor de service hoeven niet bij elke peiling mee.
+                Details = o.Details with { Berichten = null, Opdracht = null },
+                Resultaat = Taalwerk(o) ? o.Resultaat : null,
                 Volgorde = o.Volgorde,
                 Status = o.Status,
                 Applicatie = o.Applicatie,
@@ -146,12 +155,50 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         }
     }
 
+    /// <summary>
+    /// De stand van één opdracht, voor het scherm dat erop wacht. Vragen houdt een wachtende directe opdracht in leven.
+    /// Null = de broker kent hem niet (meer).
+    /// </summary>
+    public BeeldOpdrachtStand? Stand(string id)
+    {
+        var opVoorrang = _gate.WachtOpVoorrang();
+        lock (_slot)
+        {
+            if (_lijst.FirstOrDefault(o => o.Id == id) is not { } o)
+            {
+                return null;
+            }
+
+            _gevraagd[id] = DateTimeOffset.Now;
+            var melding = o.Melding;
+            if (o.Status == BeeldOpdrachtRegel.Wachtend)
+            {
+                melding = _poging is { Begonnen: false } p && p.Opdracht == o
+                    ? opVoorrang.Contains(p.VraagId)
+                        ? $"Wacht: {_voorrang.Instelling.Applicatie} heeft voorrang…"
+                        : "Wacht op de videokaart (zie Nu bezig)…"
+                    : "Wacht op de wachtrij (zie ImageFunn › Wachtrij)…";
+            }
+
+            return new BeeldOpdrachtStand(o.Status, melding, o.Voortgang, o.JobId, o.Bestand, o.Resultaat);
+        }
+    }
+
+    private static bool Loopt(BeeldOpdrachtRegel o) => o.Status is BeeldOpdrachtRegel.Wachtend or BeeldOpdrachtRegel.Bezig;
+
     /// <summary>Zet opdrachten achteraan in de rij.</summary>
     public void VoegToe(IEnumerable<BeeldOpdrachtRegel> nieuw)
     {
         lock (_slot)
         {
+            var oud = DateTimeOffset.Now - BewaarDirect;
+            foreach (var klaar in _lijst.Where(o => o.Details.Direct && !Loopt(o) && o.KlaarOp < oud).ToList())
+            {
+                Haal(klaar);
+            }
+
             var volgorde = _lijst.Count == 0 ? 0 : _lijst.Max(o => o.Volgorde);
+            var reeks = false;
             foreach (var o in nieuw)
             {
                 if (_lijst.Any(bestaand => bestaand.Id == o.Id))
@@ -164,13 +211,22 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                     o.Model = Taalkeuze(o.Details).Model;
                 }
 
+                if (o.Details.Direct)
+                {
+                    _gevraagd[o.Id] = DateTimeOffset.Now;
+                }
+                else
+                {
+                    reeks = true;
+                }
+
                 o.Volgorde = ++volgorde;
                 _lijst.Add(o);
                 _store.Bewaar(o);
             }
 
             // Zoals de wachtrij van de Brug: na een herstart begint hij weer bij Hervat of bij een nieuwe opdracht.
-            if (_pauzeNaHerstart)
+            if (_pauzeNaHerstart && reeks)
             {
                 _gepauzeerd = _pauzeNaHerstart = false;
             }
@@ -241,7 +297,9 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         bool loopt;
         lock (_slot)
         {
-            loopt = _poging is { Begonnen: true } p && p.Opdracht.Id == id;
+            // Een directe opdracht blijft als "gestopt" bekend, zodat het scherm dat weet.
+            loopt = _poging is { Begonnen: true } p && p.Opdracht.Id == id
+                    || _lijst.Any(o => o.Id == id && o.Details.Direct && Loopt(o));
         }
 
         if (loopt)
@@ -312,7 +370,7 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 Breedte = o.Breedte,
                 Hoogte = o.Hoogte,
                 // Bij een beeld of video een nieuwe seed (dezelfde geeft hetzelfde resultaat).
-                Seed = Taalwerk(o) ? null : Random.Shared.Next(0, int.MaxValue),
+                Seed = o.Soort is BeeldOpdrachtRegel.Beeld or BeeldOpdrachtRegel.Video ? Random.Shared.Next(0, int.MaxValue) : null,
                 Model = o.Model,
                 Soort = o.Soort,
                 Details = o.Details,
@@ -474,6 +532,7 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         }
 
         _lijst.Remove(o);
+        _gevraagd.Remove(o.Id);
         _store.Verwijder(o.Id);
     }
 
@@ -496,11 +555,15 @@ internal sealed partial class BeeldWachtrij : BackgroundService
     private BeeldOpdrachtRegel? Kies()
     {
         var voorrang = _voorrang.Instelling.Applicatie;
-        (int, int) Laag(BeeldOpdrachtRegel o) =>
-            (string.Equals(o.Applicatie, voorrang, StringComparison.OrdinalIgnoreCase) ? 0 : 1, o.Applicatie == Reeks ? 1 : 0);
+        // Staat de werkplaats open, dan eerst wat daarin kan: de rest wacht aan de poort tot hij dichtgaat.
+        var werkplaats = _comfy.WerkplaatsOpen;
+        (int, int, int) Laag(BeeldOpdrachtRegel o) =>
+            (werkplaats && KanZonderBeurt(o) ? 0 : 1,
+                string.Equals(o.Applicatie, voorrang, StringComparison.OrdinalIgnoreCase) ? 0 : 1,
+                o.Applicatie == Reeks && !o.Details.Direct ? 1 : 0);
 
         var rij = _lijst
-            .Where(o => o.Status == BeeldOpdrachtRegel.Wachtend && (!_gepauzeerd || o.Applicatie != Reeks))
+            .Where(o => o.Status == BeeldOpdrachtRegel.Wachtend && (!_gepauzeerd || o.Applicatie != Reeks || o.Details.Direct))
             .OrderBy(Laag)
             .ThenBy(o => o.Volgorde)
             .ToList();
@@ -519,9 +582,40 @@ internal sealed partial class BeeldWachtrij : BackgroundService
             : voorste.FirstOrDefault(o => o.Soort == BeeldOpdrachtRegel.Schrijven) ?? volgende;
     }
 
+    /// <summary>Video en losse werkstromen kunnen in een open werkplaats van ComfyUI draaien, zonder eigen beurt.</summary>
+    private static bool KanZonderBeurt(BeeldOpdrachtRegel o) =>
+        o.Soort == BeeldOpdrachtRegel.Comfy || o.Soort == BeeldOpdrachtRegel.Video && o.Details.Bron is { Length: > 0 };
+
+    /// <summary>Laat wachtende directe opdrachten vervallen waar niemand meer naar vraagt (de Brug is gesloten).</summary>
+    private async Task BewaakAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            List<string> verlaten;
+            lock (_slot)
+            {
+                var grens = DateTimeOffset.Now - MaxStilte;
+                verlaten = _lijst
+                    .Where(o => o.Details.Direct && o.Status == BeeldOpdrachtRegel.Wachtend
+                                && (_poging is not { Begonnen: true } p || p.Opdracht != o)
+                                && (!_gevraagd.TryGetValue(o.Id, out var laatst) || laatst < grens))
+                    .Select(o => o.Id)
+                    .ToList();
+            }
+
+            foreach (var id in verlaten)
+            {
+                _log.Add("broker", "Wachtende opdracht vervallen: de aanvrager vraagt er niet meer naar");
+                Afbreken(id, "Niemand wachtte er meer op.");
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Yield();
+        _ = BewaakAsync(stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             Poging? poging = null;
@@ -572,8 +666,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         var vraag = _wachtrij.Aanmelden(
             taal ? Taalapplicatie(o) : o.Applicatie,
             o.Details.Onderdeel ?? (o.Soort == BeeldOpdrachtRegel.Video ? "Video" : o.Applicatie == Reeks ? "Nieuw beeld" : "Tekenen"),
-            o.Model.Length > 0 ? o.Model : "beeldmodel",
-            taal ? "chat" : o.Soort,
+            o.Model.Length > 0 ? o.Model : o.Soort == BeeldOpdrachtRegel.Comfy ? o.Details.Werkstroom : "beeldmodel",
+            taal ? "chat" : o.Soort is BeeldOpdrachtRegel.Video or BeeldOpdrachtRegel.Comfy ? "video" : "beeld",
             poging.Stop.Token);
         lock (_slot)
         {
@@ -582,6 +676,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
 
         var heeftService = false;
         var storing = false;
+        var afgerond = false;
+        Vervolg? vervolg = null;
         string? fout = "Afgebroken.";
 
         // Vanaf hier is de opdracht bezig en telt hij niet meer als "aan de poort".
@@ -606,20 +702,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
             _wachtrij.Begonnen(vraag);
         }
 
-        async Task<int> WerkAsync()
+        void Gelukt(string? melding)
         {
-            if (poging.Afgezien)
-            {
-                throw new OperationCanceledException();
-            }
-
-            var melding = o.Soort switch
-            {
-                BeeldOpdrachtRegel.Video => await VideoAsync(o, vraag),
-                BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst => await TaalAsync(o, vraag, keuze),
-                _ => await BeeldAsync(o, vraag),
-            };
-
             lock (_slot)
             {
                 o.Voortgang = 1;
@@ -627,15 +711,52 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 _storingen = 0;
                 Rond(o, BeeldOpdrachtRegel.Klaar, melding);
             }
+        }
+
+        async Task<int> WerkAsync()
+        {
+            if (poging.Afgezien)
+            {
+                throw new OperationCanceledException();
+            }
+
+            string? melding = null;
+            switch (o.Soort)
+            {
+                case BeeldOpdrachtRegel.Video:
+                    melding = await VideoAsync(o, vraag);
+                    break;
+                case BeeldOpdrachtRegel.Comfy:
+                    melding = await ComfyOpdrachtAsync(o, vraag);
+                    break;
+                case BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst:
+                    melding = await TaalAsync(o, vraag, keuze);
+                    break;
+                case BeeldOpdrachtRegel.Service:
+                    (melding, vervolg) = await ServiceAsync(o, vraag);
+                    break;
+                case BeeldOpdrachtRegel.Film:
+                    (melding, vervolg) = await FilmAsync(o, vraag);
+                    break;
+                default:
+                    melding = await BeeldAsync(o, vraag);
+                    break;
+            }
+
+            // Met een vervolg is hij nog niet klaar: dat loopt na de beurt.
+            if (vervolg is null)
+            {
+                Gelukt(melding);
+            }
 
             return 0;
         }
 
         try
         {
-            if (o.Soort == BeeldOpdrachtRegel.Video && o.Details.Bron is { Length: > 0 } && _comfy.WerkplaatsOpen)
+            if (KanZonderBeurt(o) && _comfy.WerkplaatsOpen)
             {
-                // De werkplaats houdt de beurt al vast: aan de poort zou de video wachten tot die dichtgaat.
+                // De werkplaats houdt de beurt al vast: aan de poort zou dit wachten tot die dichtgaat.
                 Begin();
                 await WerkAsync();
             }
@@ -653,6 +774,14 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                         heeftService = !taal;
                         Begin();
                     });
+            }
+
+            if (vervolg is not null)
+            {
+                // De kaart is terug (de service gaat via ComfyUI verder): uit Nu bezig, maar de service is nog bezet.
+                _wachtrij.Afronden(vraag, null);
+                afgerond = true;
+                Gelukt(await vervolg(poging.Stop.Token));
             }
 
             fout = null;
@@ -697,7 +826,11 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 _kaart.Service.Release();
             }
 
-            if (poging.Begonnen || AiWachtrij.IsGeannuleerd(vraag))
+            if (afgerond)
+            {
+                // Al uit Nu bezig.
+            }
+            else if (poging.Begonnen || AiWachtrij.IsGeannuleerd(vraag))
             {
                 _wachtrij.Afronden(vraag, fout);
             }
@@ -719,6 +852,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         BeeldOpdrachtRegel.Video => "Video",
         BeeldOpdrachtRegel.Schrijven => "Prompt",
         BeeldOpdrachtRegel.Tekst => "Beschrijving",
+        BeeldOpdrachtRegel.Film => "Film",
+        BeeldOpdrachtRegel.Comfy => "ComfyUI",
         _ => "Beeld",
     };
 }

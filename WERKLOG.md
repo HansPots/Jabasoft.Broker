@@ -17,6 +17,15 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 12:33 — Beeldwachtrij: films en de losse knoppen; /api/beurt vervallen (0.1.0.49)
+- Wie: Claude
+- Tak: claude/2026-12-14-wachtrij-film
+- Opdracht: "Ja bouw het" (stap 4 van het plan beeldwachtrij)
+- Gedaan: drie nieuwe soorten opdracht: "film" (cast en dan de film, verhuisd uit de Brug), "service" (een opdracht voor de beeldservice zoals een scherm hem samenstelt) en "comfy" (een werkstroom). Een losse knop gaat vóór de reeks, loopt ook als die stilstaat en vervalt als er 30 s niemand naar vraagt terwijl hij wacht. Een film geeft na de sleutelbeelden de kaart terug. Nieuw adres GET /api/beeldwachtrij/{id}/stand. Staat de ComfyUI-werkplaats open, dan gaat eerst wat daarin kan. /api/beurt en BeeldBeurten zijn vervallen: de Brug van vóór 2.0.0.130 kan er geen beelden meer mee maken.
+- Bestanden: nieuw BeeldWachtrij.Film.cs; verwijderd BeeldBeurten.cs, BeurtEndpoints.cs; aangepast BeeldWachtrij.cs, BeeldWachtrij.Soorten.cs, BeeldOpdrachtStore.cs, BeeldService.cs, BeeldWachtrijEndpoints.cs, BeeldKaart.cs, Program.cs
+- Gebouwd: ja
+- Getest: niet live; de broker moet eerst herstart worden.
+- Twijfels: een film die door een herstart van de broker wordt onderbroken, begint na Hervat opnieuw met de scènes zoals ze bij het klaarzetten waren. Geen nieuwe tabellen; de opdracht staat in de bestaande kolom Details.
 ## 2026-12-14 11:23 — Video, prompts en Beeld naar tekst in de beeldwachtrij (0.1.0.48)
 - Wie: Claude
 - Tak: claude/2026-12-14-wachtrij-video

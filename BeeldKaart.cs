@@ -6,7 +6,7 @@ namespace Jabasoft.Broker;
 /// <summary>
 /// Wat de broker over de beeldservice van ImageFunn bijhoudt, los van wie hem gebruikt:
 /// <list type="bullet">
-/// <item><see cref="Service"/>: de service doet één opdracht tegelijk. Wie er een opdracht in zet (<see cref="BeeldBeurten"/>,
+/// <item><see cref="Service"/>: de service doet één opdracht tegelijk. Wie er een opdracht in zet (<see cref="BeeldWachtrij"/>,
 /// <see cref="BeeldTools"/>) houdt dit slot vast tot die opdracht af is. <see cref="RequestGate"/> neemt het samen
 /// met de beurt op de videokaart: anders kan een opdracht de een vasthouden terwijl hij op de ander wacht (een film
 /// die zelf op de videokaart wacht voor ComfyUI, of de applicatie met voorrang die op de service wacht).</item>

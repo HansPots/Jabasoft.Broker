@@ -88,12 +88,11 @@ builder.Services.AddHttpClient("comfy", c => c.Timeout = TimeSpan.FromMinutes(2)
 builder.Services.AddSingleton<ComfyBeheer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ComfyBeheer>());
 
-// De beeldservice van ImageFunn: beurten op de videokaart voor de beeldopdrachten van de Brug (BeeldBeurten), en
-// wanneer zijn beeldmodel plaats moet maken voor een taalmodel (BeeldKaart, ook gebruikt door RequestGate).
+// De beeldservice van ImageFunn: wanneer zijn beeldmodel plaats moet maken voor een taalmodel (BeeldKaart, ook
+// gebruikt door RequestGate).
 builder.Services.AddSingleton<BeeldKaart>();
-builder.Services.AddSingleton<BeeldBeurten>();
 
-// De beeldwachtrij: losse beelden van de Brug, Hermes en Claude in één rij, die de broker zelf uitvoert.
+// De beeldwachtrij: al het beeld- en videowerk van de Brug, Hermes en Claude in één rij, die de broker zelf uitvoert.
 builder.Services.AddSingleton<BeeldOpdrachtStore>();
 builder.Services.AddSingleton<BeeldService>();
 builder.Services.AddSingleton<BeeldWachtrij>();
@@ -126,11 +125,10 @@ app.Use(async (context, next) =>
         || path.StartsWith("/logs", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/api/usage/models", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase)
-        || path.Equals("/api/beeldwachtrij", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
+        || path.StartsWith("/api/beeldwachtrij", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
         || path.Equals("/api/comfy/status", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/voorrang", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
-        || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
-        || path.StartsWith("/api/beurt/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
+        || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
 
     if (stil)
     {
@@ -160,7 +158,6 @@ var StreamJson = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 app.MapGet("/health", () => Results.Ok());
 
 app.MapComfy();
-app.MapBeurten();
 app.MapBeeldWachtrij();
 
 // Alles na dit volgnummer. De afnemer onthoudt het hoogste dat hij zag en

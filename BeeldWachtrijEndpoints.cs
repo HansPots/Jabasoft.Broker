@@ -1,8 +1,8 @@
 namespace Jabasoft.Broker;
 
 /// <summary>
-/// Eén opdracht zoals de Brug hem aanbiedt. <paramref name="Soort"/> is "beeld" (standaard), "video", "prompt" of
-/// "tekst"; <paramref name="Id"/> mag de aanvrager zelf kiezen, zodat hij de opdracht meteen kan volgen.
+/// Eén opdracht zoals de Brug hem aanbiedt. <paramref name="Soort"/> is "beeld" (standaard), "video", "prompt",
+/// "tekst", "film", "service" of "comfy"; <paramref name="Id"/> mag de aanvrager zelf kiezen, zodat hij de opdracht meteen kan volgen.
 /// </summary>
 internal sealed record NieuwBeeld(
     string Prompt, string? Negatief = null, int Breedte = 1024, int Hoogte = 1024, int? Seed = null, string? Model = null,
@@ -28,6 +28,9 @@ internal static class BeeldWachtrijEndpoints
 
         groep.MapGet("", (BeeldWachtrij rij) => rij.Stand());
 
+        groep.MapGet("/{id}/stand", (string id, BeeldWachtrij rij) =>
+            rij.Stand(id) is { } stand ? Results.Ok(stand) : Results.NotFound());
+
         groep.MapPost("", (NieuweBeelden nieuw, BeeldWachtrij rij) =>
         {
             if (nieuw.Opdrachten is not { Length: > 0 } || nieuw.Opdrachten.Any(o => string.IsNullOrWhiteSpace(o.Prompt)))
@@ -36,9 +39,16 @@ internal static class BeeldWachtrijEndpoints
             }
 
             if (nieuw.Opdrachten.Any(o => o.Soort is not (null or BeeldOpdrachtRegel.Beeld or BeeldOpdrachtRegel.Video
-                    or BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst)))
+                    or BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst or BeeldOpdrachtRegel.Film
+                    or BeeldOpdrachtRegel.Service or BeeldOpdrachtRegel.Comfy)))
             {
                 return Results.BadRequest(new { fout = "Onbekende soort opdracht." });
+            }
+
+            if (nieuw.Opdrachten.Any(o => o.Soort is BeeldOpdrachtRegel.Film or BeeldOpdrachtRegel.Service or BeeldOpdrachtRegel.Comfy
+                    && string.IsNullOrWhiteSpace(o.Details?.Opdracht)))
+            {
+                return Results.BadRequest(new { fout = "De opdracht zelf ontbreekt." });
             }
 
             rij.Instellen(nieuw.Groeperen, nieuw.OntlaadNa);

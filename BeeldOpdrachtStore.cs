@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Jabasoft.Broker;
 
-/// <summary>Wat een video, prompt of beschrijving naast de gewone velden nodig heeft. Bij een beeld niet gebruikt.</summary>
+/// <summary>Wat een opdracht naast de gewone velden nodig heeft. Bij een beeld uit de reeks niet gebruikt.</summary>
 internal sealed record BeeldDetails(
     // video (bij "tekst" is Bron het beeld dat gelezen wordt)
     string? Bron = null,
@@ -25,7 +25,12 @@ internal sealed record BeeldDetails(
     string? Doel = null,
     string? Wens = null,
     string? Schrijfsoort = null,
-    string? Beeldmodel = null);
+    string? Beeldmodel = null,
+    // "film" en "service": de opdracht voor de beeldservice als JSON; "comfy": de invoer van de werkstroom als JSON
+    string? Opdracht = null,
+    // een knop in de Brug waar iemand op wacht: gaat vóór de reeks, ook als die stilstaat
+    bool Direct = false,
+    int Scenes = 0);
 
 /// <summary>Eén opdracht in de beeldwachtrij van de broker.</summary>
 internal sealed class BeeldOpdrachtRegel
@@ -42,11 +47,21 @@ internal sealed class BeeldOpdrachtRegel
     public const string Schrijven = "prompt";
     /// <summary>Een beeld laten lezen (Beeld naar tekst).</summary>
     public const string Tekst = "tekst";
+    /// <summary>Een hele film uit de reeks: de ontbrekende cast-beelden en dan de film.</summary>
+    public const string Film = "film";
+    /// <summary>Eén opdracht voor de beeldservice, zoals een scherm van de Brug hem samenstelde.</summary>
+    public const string Service = "service";
+    /// <summary>Eén ComfyUI-werkstroom voor een scherm van de Brug.</summary>
+    public const string Comfy = "comfy";
 
     public string Soort { get; set; } = Beeld;
+
+    /// <summary>Het job-id van de lopende opdracht bij de beeldservice; niet bewaard.</summary>
+    public string? JobId { get; set; }
     public BeeldDetails Details { get; set; } = new();
 
-    /// <summary>De tekst van het model bij een prompt of beschrijving.</summary>
+    /// <summary>De tekst van het model bij een prompt of beschrijving; bij een film of "service" de laatste stand van de
+    /// beeldservice (JSON) en bij "comfy" de gemaakte bestanden (JSON).</summary>
     public string? Resultaat { get; set; }
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
