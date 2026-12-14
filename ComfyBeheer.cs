@@ -72,7 +72,8 @@ internal sealed class ComfyBeheer(
     /// <summary>De werkstroom-sjablonen, naast de broker: Comfy\werkstromen\{naam}.json.</summary>
     public static string WerkstroomMap => Path.Combine(AppContext.BaseDirectory, "Comfy", "werkstromen");
 
-    private bool WerkplaatsOpen => _werkplaatsSluiten is { Task.IsCompleted: false } && _werkplaatsSinds is not null;
+    /// <summary>De gebruiker werkt zelf in de ComfyUI-app: die houdt de beurt op de videokaart al vast.</summary>
+    public bool WerkplaatsOpen => _werkplaatsSluiten is { Task.IsCompleted: false } && _werkplaatsSinds is not null;
 
     private bool ZelfGestart => _proces is { HasExited: false };
 
@@ -113,6 +114,74 @@ internal sealed class ComfyBeheer(
         RuimTakenOp();
         _ = Task.Run(() => VoerUitAsync(taak, verzoek));
         return taak;
+    }
+
+    /// <summary>
+    /// Voor de beeldwachtrij: een paar werkstromen achter elkaar in één keer (de fasen van een video), met ComfyUI
+    /// ertussen aan. De aanroeper heeft de beurt op de videokaart al, of de werkplaats staat open (dan zonder beurt).
+    /// <paramref name="werk"/> krijgt de functie die één werkstroom draait; die meldt elke seconde de stand.
+    /// </summary>
+    public async Task ReeksAsync(AiWachtrij.Vraag vraag, Func<ComfyStap, Task> werk)
+    {
+        var werkplaats = WerkplaatsOpen;
+        Interlocked.Increment(ref _lopendeTaken);
+        if (werkplaats)
+        {
+            Interlocked.Increment(ref _werkplaatsTaken);
+        }
+
+        try
+        {
+            if (!werkplaats)
+            {
+                await MaakKaartVrijAsync(vraag.Token);
+                if (await StartComfyAsync(vraag.Token) is { } startFout)
+                {
+                    // Geen fout van deze ene opdracht: de beeldwachtrij telt hem als storing.
+                    throw new IOException(startFout);
+                }
+            }
+
+            await werk(async (verzoek, stand) =>
+            {
+                var taak = new ComfyTaak(Guid.NewGuid().ToString("N"), verzoek.Werkstroom) { WachtrijId = vraag.Id };
+                _taken[taak.Id] = taak;
+                RuimTakenOp();
+                taak.Begonnen();
+                var draai = DraaiAsync(taak, verzoek, vraag);
+                while (await Task.WhenAny(draai, Task.Delay(TimeSpan.FromSeconds(1))) != draai)
+                {
+                    stand(taak);
+                }
+
+                try
+                {
+                    await draai;
+                }
+                catch (Exception ex)
+                {
+                    taak.Mislukt(ex.Message);
+                    throw;
+                }
+
+                taak.Klaar();
+                log.Add("broker", $"ComfyUI {verzoek.Werkstroom}: klaar, {taak.Bestanden.Count} bestand(en)");
+                return taak;
+            });
+        }
+        finally
+        {
+            if (werkplaats)
+            {
+                Interlocked.Decrement(ref _werkplaatsTaken);
+            }
+            else
+            {
+                await StopComfyAsync();
+            }
+
+            Interlocked.Decrement(ref _lopendeTaken);
+        }
     }
 
     private async Task VoerUitAsync(ComfyTaak taak, ComfyTaakVerzoek verzoek)
@@ -912,6 +981,9 @@ internal sealed record ComfyTaakVerzoek(
     Dictionary<string, JsonElement>? Invoer,
     string? Applicatie = null,
     string? Onderdeel = null);
+
+/// <summary>Eén werkstroom binnen <see cref="ComfyBeheer.ReeksAsync"/>; de tweede parameter krijgt tussendoor de stand.</summary>
+internal delegate Task<ComfyTaak> ComfyStap(ComfyTaakVerzoek verzoek, Action<ComfyTaak> stand);
 
 /// <summary>Hoe het met ComfyUI staat, voor de Brug (Health, Instellingen, de werkplaatsknop).</summary>
 internal sealed record ComfyStatus(

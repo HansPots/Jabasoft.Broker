@@ -52,13 +52,57 @@ internal sealed class BeeldService(
         return @"C:\Ai\JabasoftDeBrug";
     }
 
+    private static string UitvoerMap => Path.Combine(GegevensMap(), "ImageFunn", "uitvoer");
+
+    /// <summary>
+    /// Zet een video uit ComfyUI als gewone opdracht in de uitvoermap (map met video en meta.json), zodat hij in de
+    /// galerij "Eerder gemaakt" van ImageFunn staat. Zelfde velden als de Brug schrijft. Geeft het pad van de video.
+    /// </summary>
+    public string ZetVideoInGalerij(string mp4, BeeldOpdrachtRegel opdracht, string? bron, int frames)
+    {
+        var id = Guid.NewGuid().ToString("N")[..12];
+        var map = Path.Combine(UitvoerMap, id);
+        Directory.CreateDirectory(map);
+        var bestand = Path.Combine(map, "video.mp4");
+        File.Copy(mp4, bestand, overwrite: true);
+        var meta = new Dictionary<string, object?>
+        {
+            ["job_id"] = id,
+            ["prompt"] = opdracht.Prompt,
+            ["gemaakt_op"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["status"] = "klaar",
+            ["stap"] = "Klaar",
+            ["voortgang"] = 1.0,
+            ["bestand"] = bestand,
+            ["breedte"] = opdracht.Breedte,
+            ["hoogte"] = opdracht.Hoogte,
+            ["stappen"] = null,
+            ["soort"] = "video",
+            ["bron_beeld"] = bron,
+            ["frames"] = frames,
+            ["videomodel"] = opdracht.Model,
+            ["kwaliteit"] = opdracht.Details.Kwaliteit,
+            ["beeldmodel"] = "",
+            ["seed"] = opdracht.Seed,
+            ["scenes"] = Array.Empty<object>(),
+            ["modus"] = "sleutelbeelden",
+            ["overgang"] = "zacht",
+            ["stijl"] = "",
+            ["cast"] = Array.Empty<object>(),
+            ["fase"] = "",
+            ["foutmelding"] = null,
+        };
+        File.WriteAllText(Path.Combine(map, "meta.json"), JsonSerializer.Serialize(meta));
+        return bestand;
+    }
+
     /// <summary>
     /// Zorgt dat de service draait, met de code van nu, de uitvoermap van de Brug en het gevraagde model: een ander
     /// geladen model laat hij eerst los (het proces stopt daarbij), anders stapelt het werkgeheugen op.
     /// </summary>
     public async Task KlaarZettenAsync(string model, CancellationToken ct)
     {
-        var uitvoer = Path.Combine(GegevensMap(), "ImageFunn", "uitvoer");
+        var uitvoer = UitvoerMap;
         var gezond = await GezondheidAsync(ct);
         if (gezond is { } g)
         {

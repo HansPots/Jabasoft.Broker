@@ -17,6 +17,16 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 11:23 — Video, prompts en Beeld naar tekst in de beeldwachtrij (0.1.0.48)
+- Wie: Claude
+- Tak: claude/2026-12-14-wachtrij-video
+- Opdracht: "Ja, begin met stap 3"
+- Gedaan: de beeldwachtrij neemt naast beelden ook video's, prompts en beschrijvingen aan. De broker voert beide videofasen in een keer uit (ComfyUI blijft ertussen aan), tekent bij Tekst naar video eerst het beginbeeld en zet de video zelf in de galerij. Prompts en beschrijvingen vraagt hij aan het taalmodel; de Brug levert de instructies mee. Bij een modelwissel gaat een wachtende prompt eerst. De MCP-tool video gaat nu ook door de wachtrij. Nieuw: POST /api/beeldwachtrij/{id}/annuleer (stoppen zonder de rij te pauzeren). Nieuwe tabel dbo.BeeldOpdrachtDetails (wordt bij het starten aangemaakt, zie BeeldOpdrachtStore.cs).
+- Bestanden: BeeldWachtrij.cs, BeeldWachtrij.Soorten.cs (nieuw), BeeldOpdrachtStore.cs, BeeldWachtrijEndpoints.cs, BeeldService.cs, ComfyBeheer.cs, VideoTools.cs, Jabasoft.Broker.csproj
+- Gebouwd: ja (Release)
+- Getest: nog niet; eerst de broker herstarten
+- Twijfels: een video houdt de beurt nu over beide fasen vast, dus een chatvraag komt er niet meer tussen.
+
 ## 2026-12-14 — Teken zonder modelkeuze wisselt nu ook van model (0.1.0.47)
 - Wie: Claude
 - Tak: claude/2026-12-14-beeldwachtrij

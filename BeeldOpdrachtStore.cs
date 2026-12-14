@@ -1,9 +1,33 @@
+using System.Text.Json;
+using Jabasoft.Base.AiBroker;
 using Jabasoft.Base.Logging;
 using Microsoft.Data.SqlClient;
 
 namespace Jabasoft.Broker;
 
-/// <summary>Eén beeld in de beeldwachtrij van de broker.</summary>
+/// <summary>Wat een video, prompt of beschrijving naast de gewone velden nodig heeft. Bij een beeld niet gebruikt.</summary>
+internal sealed record BeeldDetails(
+    // video (bij "tekst" is Bron het beeld dat gelezen wordt)
+    string? Bron = null,
+    int Seconden = 3,
+    string Kwaliteit = "snel",
+    int Tussenbeelden = 2,
+    string Werkstroom = "wan22_a14b_i2v",
+    // taalmodel: de vraag zoals de aanvrager hem samenstelde; het model kiest de broker als hij aan de beurt is
+    string Taak = "vertaalModel",
+    string? TaalModel = null,
+    double Temperatuur = 0.4,
+    int MaxMinuten = 5,
+    IReadOnlyList<ChatMessage>? Berichten = null,
+    // voor Nu bezig en het tokenverbruik
+    string? Onderdeel = null,
+    // alleen voor het scherm van de Brug
+    string? Doel = null,
+    string? Wens = null,
+    string? Schrijfsoort = null,
+    string? Beeldmodel = null);
+
+/// <summary>Eén opdracht in de beeldwachtrij van de broker.</summary>
 internal sealed class BeeldOpdrachtRegel
 {
     public const string Wachtend = "wachtend";
@@ -11,6 +35,19 @@ internal sealed class BeeldOpdrachtRegel
     public const string Klaar = "klaar";
     public const string Mislukt = "mislukt";
     public const string Gestopt = "gestopt";
+
+    public const string Beeld = "beeld";
+    public const string Video = "video";
+    /// <summary>Een omschrijving door het taalmodel tot prompt laten maken.</summary>
+    public const string Schrijven = "prompt";
+    /// <summary>Een beeld laten lezen (Beeld naar tekst).</summary>
+    public const string Tekst = "tekst";
+
+    public string Soort { get; set; } = Beeld;
+    public BeeldDetails Details { get; set; } = new();
+
+    /// <summary>De tekst van het model bij een prompt of beschrijving.</summary>
+    public string? Resultaat { get; set; }
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
     public double Volgorde { get; set; }
@@ -25,7 +62,7 @@ internal sealed class BeeldOpdrachtRegel
     public int Hoogte { get; set; } = 1024;
     public int? Seed { get; set; }
 
-    /// <summary>Het beeldmodel; leeg = de standaard van de service.</summary>
+    /// <summary>Het beeldmodel (leeg = de standaard van de service), het videomodel of het taalmodel.</summary>
     public string Model { get; set; } = string.Empty;
 
     public string? Melding { get; set; }
@@ -37,8 +74,9 @@ internal sealed class BeeldOpdrachtRegel
 }
 
 /// <summary>
-/// De beeldwachtrij in JabasoftBroker.dbo.BeeldOpdrachten, zodat een reeks een herstart van de broker overleeft. De
-/// wachtrij zelf werkt uit het geheugen; lukt de database niet, dan gaat hij gewoon door zonder te bewaren.
+/// De beeldwachtrij in JabasoftBroker.dbo.BeeldOpdrachten, zodat een reeks een herstart van de broker overleeft. Wat
+/// alleen bij een video, prompt of beschrijving hoort staat ernaast in dbo.BeeldOpdrachtDetails. De wachtrij zelf werkt
+/// uit het geheugen; lukt de database niet, dan gaat hij gewoon door zonder te bewaren.
 /// </summary>
 internal sealed class BeeldOpdrachtStore(IConfiguration configuration, ActivityLog log)
 {
@@ -69,13 +107,22 @@ internal sealed class BeeldOpdrachtStore(IConfiguration configuration, ActivityL
                     KlaarOp      DATETIMEOFFSET NULL,
                     CreatedAtUtc DATETIME2      NOT NULL CONSTRAINT DF_BeeldOpdrachten_Created DEFAULT SYSUTCDATETIME(),
                     UpdatedAtUtc DATETIME2      NOT NULL CONSTRAINT DF_BeeldOpdrachten_Updated DEFAULT SYSUTCDATETIME())
+                IF OBJECT_ID('dbo.BeeldOpdrachtDetails') IS NULL
+                CREATE TABLE dbo.BeeldOpdrachtDetails (
+                    Id           NVARCHAR(32)   NOT NULL CONSTRAINT PK_BeeldOpdrachtDetails PRIMARY KEY,
+                    Soort        NVARCHAR(20)   NOT NULL,
+                    Details      NVARCHAR(MAX)  NOT NULL,
+                    Resultaat    NVARCHAR(MAX)  NULL,
+                    CreatedAtUtc DATETIME2      NOT NULL CONSTRAINT DF_BeeldOpdrachtDetails_Created DEFAULT SYSUTCDATETIME(),
+                    UpdatedAtUtc DATETIME2      NOT NULL CONSTRAINT DF_BeeldOpdrachtDetails_Updated DEFAULT SYSUTCDATETIME())
                 """, verbinding);
             maak.ExecuteNonQuery();
 
             using var lees = new SqlCommand("""
-                SELECT Id, Volgorde, Status, Applicatie, Prompt, Negatief, Breedte, Hoogte, Seed, Model, Melding, Bestand,
-                       GemaaktOp, GestartOp, KlaarOp
-                FROM dbo.BeeldOpdrachten ORDER BY Volgorde
+                SELECT o.Id, o.Volgorde, o.Status, o.Applicatie, o.Prompt, o.Negatief, o.Breedte, o.Hoogte, o.Seed, o.Model,
+                       o.Melding, o.Bestand, o.GemaaktOp, o.GestartOp, o.KlaarOp, d.Soort, d.Details, d.Resultaat
+                FROM dbo.BeeldOpdrachten o LEFT JOIN dbo.BeeldOpdrachtDetails d ON d.Id = o.Id
+                ORDER BY o.Volgorde
                 """, verbinding);
             using var rij = lees.ExecuteReader();
             while (rij.Read())
@@ -97,6 +144,9 @@ internal sealed class BeeldOpdrachtStore(IConfiguration configuration, ActivityL
                     GemaaktOp = rij.GetDateTimeOffset(12),
                     GestartOp = rij.IsDBNull(13) ? null : rij.GetDateTimeOffset(13),
                     KlaarOp = rij.IsDBNull(14) ? null : rij.GetDateTimeOffset(14),
+                    Soort = rij.IsDBNull(15) ? BeeldOpdrachtRegel.Beeld : rij.GetString(15),
+                    Details = rij.IsDBNull(16) ? new() : JsonSerializer.Deserialize<BeeldDetails>(rij.GetString(16)) ?? new(),
+                    Resultaat = rij.IsDBNull(17) ? null : rij.GetString(17),
                 });
             }
         });
@@ -133,12 +183,30 @@ internal sealed class BeeldOpdrachtStore(IConfiguration configuration, ActivityL
         opdracht.Parameters.AddWithValue("@gestart", (object?)o.GestartOp ?? DBNull.Value);
         opdracht.Parameters.AddWithValue("@klaar", (object?)o.KlaarOp ?? DBNull.Value);
         opdracht.ExecuteNonQuery();
+
+        if (o.Soort == BeeldOpdrachtRegel.Beeld)
+        {
+            return;
+        }
+
+        using var details = new SqlCommand("""
+            UPDATE dbo.BeeldOpdrachtDetails SET
+                Soort = @soort, Details = @details, Resultaat = @resultaat, UpdatedAtUtc = SYSUTCDATETIME()
+            WHERE Id = @id;
+            IF @@ROWCOUNT = 0
+                INSERT INTO dbo.BeeldOpdrachtDetails (Id, Soort, Details, Resultaat) VALUES (@id, @soort, @details, @resultaat);
+            """, verbinding);
+        details.Parameters.AddWithValue("@id", o.Id);
+        details.Parameters.AddWithValue("@soort", o.Soort);
+        details.Parameters.AddWithValue("@details", JsonSerializer.Serialize(o.Details));
+        details.Parameters.AddWithValue("@resultaat", (object?)o.Resultaat ?? DBNull.Value);
+        details.ExecuteNonQuery();
     });
 
     /// <summary>Haalt een regel uit de wachtrij; het beeld zelf blijft staan.</summary>
     public void Verwijder(string id) => Doe(verbinding =>
     {
-        using var opdracht = new SqlCommand("DELETE FROM dbo.BeeldOpdrachten WHERE Id = @id", verbinding);
+        using var opdracht = new SqlCommand("DELETE FROM dbo.BeeldOpdrachten WHERE Id = @id; DELETE FROM dbo.BeeldOpdrachtDetails WHERE Id = @id", verbinding);
         opdracht.Parameters.AddWithValue("@id", id);
         opdracht.ExecuteNonQuery();
     });

@@ -1,12 +1,17 @@
 namespace Jabasoft.Broker;
 
-/// <summary>Eén los beeld zoals de Brug het aanbiedt.</summary>
-internal sealed record NieuwBeeld(string Prompt, string? Negatief = null, int Breedte = 1024, int Hoogte = 1024, int? Seed = null, string? Model = null);
+/// <summary>
+/// Eén opdracht zoals de Brug hem aanbiedt. <paramref name="Soort"/> is "beeld" (standaard), "video", "prompt" of
+/// "tekst"; <paramref name="Id"/> mag de aanvrager zelf kiezen, zodat hij de opdracht meteen kan volgen.
+/// </summary>
+internal sealed record NieuwBeeld(
+    string Prompt, string? Negatief = null, int Breedte = 1024, int Hoogte = 1024, int? Seed = null, string? Model = null,
+    string? Soort = null, string? Id = null, BeeldDetails? Details = null);
 
 /// <summary>Nieuwe beelden, met de voorkeuren van de Brug die de planner nodig heeft.</summary>
 internal sealed record NieuweBeelden(NieuwBeeld[] Opdrachten, bool? Groeperen = null, int? OntlaadNa = null);
 
-internal sealed record BeeldWijziging(string? Prompt = null, string? Negatief = null, int? Seed = null, string? Model = null);
+internal sealed record BeeldWijziging(string? Prompt = null, string? Negatief = null, int? Seed = null, string? Model = null, BeeldDetails? Details = null);
 
 internal sealed record BeeldInstelling(bool? Groeperen = null, int? OntlaadNa = null);
 
@@ -30,9 +35,18 @@ internal static class BeeldWachtrijEndpoints
                 return Results.BadRequest(new { fout = "Geen omschrijving." });
             }
 
+            if (nieuw.Opdrachten.Any(o => o.Soort is not (null or BeeldOpdrachtRegel.Beeld or BeeldOpdrachtRegel.Video
+                    or BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst)))
+            {
+                return Results.BadRequest(new { fout = "Onbekende soort opdracht." });
+            }
+
             rij.Instellen(nieuw.Groeperen, nieuw.OntlaadNa);
             rij.VoegToe(nieuw.Opdrachten.Select(o => new BeeldOpdrachtRegel
             {
+                Id = o.Id is { Length: > 0 and <= 32 } id ? id : Guid.NewGuid().ToString("N")[..8],
+                Soort = o.Soort ?? BeeldOpdrachtRegel.Beeld,
+                Details = o.Details ?? new(),
                 Prompt = o.Prompt.Trim(),
                 Negatief = o.Negatief?.Trim() ?? string.Empty,
                 Breedte = Math.Clamp(o.Breedte, 256, 2048),
@@ -56,12 +70,13 @@ internal static class BeeldWachtrijEndpoints
 
         groep.MapPut("/{id}", (string id, BeeldWijziging w, BeeldWachtrij rij) =>
         {
-            rij.Wijzig(id, w.Prompt, w.Negatief, w.Seed, w.Model);
+            rij.Wijzig(id, w.Prompt, w.Negatief, w.Seed, w.Model, w.Details);
             return rij.Stand();
         });
 
         groep.MapDelete("/{id}", (string id, BeeldWachtrij rij) => { rij.Verwijder(id); return rij.Stand(); });
         groep.MapPost("/{id}/verplaats", (string id, BeeldVerplaatsing v, BeeldWachtrij rij) => { rij.Verplaats(id, v.Richting); return rij.Stand(); });
+        groep.MapPost("/{id}/annuleer", (string id, BeeldWachtrij rij) => { rij.ZieAf(id); return rij.Stand(); });
         groep.MapPost("/{id}/dupliceer", (string id, BeeldWachtrij rij) => { rij.Dupliceer(id); return rij.Stand(); });
         groep.MapPost("/{id}/opnieuw", (string id, BeeldWachtrij rij) => { rij.Opnieuw(id); return rij.Stand(); });
     }

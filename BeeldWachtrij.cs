@@ -3,23 +3,28 @@ using Jabasoft.Base.Logging;
 
 namespace Jabasoft.Broker;
 
-/// <summary>Hoe de beeldwachtrij ervoor staat: gepauzeerd of niet, en alle opdrachten op volgorde.</summary>
-internal sealed record BeeldWachtrijStand(bool Gepauzeerd, IReadOnlyList<BeeldOpdrachtRegel> Opdrachten);
+/// <summary>
+/// Hoe de beeldwachtrij ervoor staat: gepauzeerd of niet, en alle opdrachten op volgorde. <paramref name="Gemengd"/>
+/// zegt dat deze broker ook video's, prompts en beschrijvingen aanneemt: een oudere zou die als beeld tekenen.
+/// </summary>
+internal sealed record BeeldWachtrijStand(bool Gepauzeerd, IReadOnlyList<BeeldOpdrachtRegel> Opdrachten, bool Gemengd = true);
 
 /// <summary>
-/// De beeldwachtrij van de broker: alle losse beelden van de Brug, Hermes en Claude in één rij, die ook doorloopt als
-/// de Brug dicht is. De planner kiest telkens de volgende opdracht:
+/// De beeldwachtrij van de broker: losse beelden, video's, prompts en beschrijvingen van de Brug, Hermes en Claude in
+/// één rij, die ook doorloopt als de Brug dicht is. Wat elke soort doet staat in BeeldWachtrij.Soorten.cs. De planner
+/// kiest telkens de volgende opdracht:
 /// <list type="number">
 /// <item>van de applicatie met voorrang;</item>
 /// <item>waar iemand op zit te wachten (alles wat niet de reeks van de Brug is);</item>
-/// <item>voor het beeldmodel dat al geladen is (als "per model groeperen" aan staat);</item>
+/// <item>voor het model dat al geladen is (als "per model groeperen" aan staat);</item>
+/// <item>moet er toch van model gewisseld worden, dan eerst een wachtende prompt;</item>
 /// <item>op volgorde van de lijst.</item>
 /// </list>
 /// De gekozen opdracht vraagt de beurt op de videokaart (<see cref="RequestGate"/>) en staat dan in Nu bezig. Komt er
 /// intussen iets binnen dat voor moet, dan ziet hij van die beurt af en kiest opnieuw.
 /// Na een herstart van de broker komt een wachtende reeks gepauzeerd terug.
 /// </summary>
-internal sealed class BeeldWachtrij : BackgroundService
+internal sealed partial class BeeldWachtrij : BackgroundService
 {
     private const string Reeks = "Brug";
     private const int MaxStoringenAchtereen = 2;
@@ -32,6 +37,9 @@ internal sealed class BeeldWachtrij : BackgroundService
     private readonly BeeldKaart _kaart;
     private readonly Voorrang _voorrang;
     private readonly ActivityLog _log;
+    private readonly ComfyBeheer _comfy;
+    private readonly ProviderStream _stream;
+    private readonly TokenUsageStore _usage;
 
     private readonly Lock _slot = new();
     private readonly List<BeeldOpdrachtRegel> _lijst;
@@ -41,7 +49,7 @@ internal sealed class BeeldWachtrij : BackgroundService
     private bool _gepauzeerd;
     private bool _pauzeNaHerstart;
     private bool _groeperen = true;
-    private string? _geladenModel;
+    private string? _geladen;
     private int _storingen;
     private Poging? _poging;
 
@@ -65,10 +73,14 @@ internal sealed class BeeldWachtrij : BackgroundService
         AiWachtrij wachtrij,
         BeeldKaart kaart,
         Voorrang voorrang,
+        ComfyBeheer comfy,
+        ProviderStream stream,
+        TokenUsageStore usage,
         ActivityLog log)
     {
         (_store, _service, _settings, _gate, _wachtrij, _kaart, _voorrang, _log) =
             (store, service, settings, gate, wachtrij, kaart, voorrang, log);
+        (_comfy, _stream, _usage) = (comfy, stream, usage);
 
         _lijst = store.Laad();
         foreach (var o in _lijst.Where(o => o.Status is BeeldOpdrachtRegel.Wachtend or BeeldOpdrachtRegel.Bezig).ToList())
@@ -102,6 +114,10 @@ internal sealed class BeeldWachtrij : BackgroundService
             var lijst = _lijst.Select(o => new BeeldOpdrachtRegel
             {
                 Id = o.Id,
+                Soort = o.Soort,
+                // De vraag aan het model hoeft niet bij elke peiling mee.
+                Details = o.Details with { Berichten = null },
+                Resultaat = o.Resultaat,
                 Volgorde = o.Volgorde,
                 Status = o.Status,
                 Applicatie = o.Applicatie,
@@ -138,6 +154,16 @@ internal sealed class BeeldWachtrij : BackgroundService
             var volgorde = _lijst.Count == 0 ? 0 : _lijst.Max(o => o.Volgorde);
             foreach (var o in nieuw)
             {
+                if (_lijst.Any(bestaand => bestaand.Id == o.Id))
+                {
+                    continue; // dezelfde aanvraag twee keer
+                }
+
+                if (Taalwerk(o))
+                {
+                    o.Model = Taalkeuze(o.Details).Model;
+                }
+
                 o.Volgorde = ++volgorde;
                 _lijst.Add(o);
                 _store.Bewaar(o);
@@ -184,7 +210,7 @@ internal sealed class BeeldWachtrij : BackgroundService
         }
     }
 
-    public void Wijzig(string id, string? prompt, string? negatief, int? seed, string? model)
+    public void Wijzig(string id, string? prompt, string? negatief, int? seed, string? model, BeeldDetails? details)
     {
         lock (_slot)
         {
@@ -197,13 +223,38 @@ internal sealed class BeeldWachtrij : BackgroundService
             o.Negatief = negatief?.Trim() ?? o.Negatief;
             o.Seed = seed ?? o.Seed;
             o.Model = model ?? o.Model;
+            o.Details = details ?? o.Details;
+            if (Taalwerk(o))
+            {
+                o.Model = Taalkeuze(o.Details).Model;
+            }
+
             _store.Bewaar(o);
         }
 
         Herzie();
     }
 
-    /// <summary>Haalt een opdracht uit de lijst (het beeld zelf blijft staan). Wat nu loopt blijft; stop dat eerst.</summary>
+    /// <summary>Ziet van één opdracht af zonder de rij te pauzeren: lopend wordt hij gestopt, wachtend gaat hij uit de lijst.</summary>
+    public void ZieAf(string id)
+    {
+        bool loopt;
+        lock (_slot)
+        {
+            loopt = _poging is { Begonnen: true } p && p.Opdracht.Id == id;
+        }
+
+        if (loopt)
+        {
+            Afbreken(id, "Gestopt.");
+        }
+        else
+        {
+            Verwijder(id);
+        }
+    }
+
+    /// <summary>Haalt een opdracht uit de lijst (het resultaat zelf blijft staan). Wat nu loopt blijft; stop dat eerst.</summary>
     public void Verwijder(string id)
     {
         lock (_slot)
@@ -260,8 +311,11 @@ internal sealed class BeeldWachtrij : BackgroundService
                 Negatief = o.Negatief,
                 Breedte = o.Breedte,
                 Hoogte = o.Hoogte,
-                Seed = Random.Shared.Next(0, int.MaxValue),
+                // Bij een beeld of video een nieuwe seed (dezelfde geeft hetzelfde resultaat).
+                Seed = Taalwerk(o) ? null : Random.Shared.Next(0, int.MaxValue),
                 Model = o.Model,
+                Soort = o.Soort,
+                Details = o.Details,
             };
             _lijst.Insert(plek + 1, kopie);
             _store.Bewaar(kopie);
@@ -282,6 +336,7 @@ internal sealed class BeeldWachtrij : BackgroundService
             o.Status = BeeldOpdrachtRegel.Wachtend;
             o.Melding = null;
             o.Bestand = null;
+            o.Resultaat = null;
             o.Voortgang = 0;
             o.GestartOp = o.KlaarOp = null;
             _store.Bewaar(o);
@@ -290,7 +345,7 @@ internal sealed class BeeldWachtrij : BackgroundService
         Herzie();
     }
 
-    /// <summary>Haalt alles weg dat klaar, mislukt of gestopt is; de beelden zelf blijven staan.</summary>
+    /// <summary>Haalt alles weg dat klaar, mislukt of gestopt is; de resultaten zelf blijven staan.</summary>
     public void Wis()
     {
         lock (_slot)
@@ -324,7 +379,7 @@ internal sealed class BeeldWachtrij : BackgroundService
         Herzie();
     }
 
-    /// <summary>Stopt het beeld dat nu gemaakt wordt en pauzeert de reeks. Loopt er geen, dan alleen de pauze.</summary>
+    /// <summary>Stopt de opdracht die nu loopt en pauzeert de reeks. Loopt er geen, dan alleen de pauze.</summary>
     public void StopHuidige()
     {
         string? id;
@@ -441,13 +496,27 @@ internal sealed class BeeldWachtrij : BackgroundService
     private BeeldOpdrachtRegel? Kies()
     {
         var voorrang = _voorrang.Instelling.Applicatie;
-        return _lijst
+        (int, int) Laag(BeeldOpdrachtRegel o) =>
+            (string.Equals(o.Applicatie, voorrang, StringComparison.OrdinalIgnoreCase) ? 0 : 1, o.Applicatie == Reeks ? 1 : 0);
+
+        var rij = _lijst
             .Where(o => o.Status == BeeldOpdrachtRegel.Wachtend && (!_gepauzeerd || o.Applicatie != Reeks))
-            .OrderBy(o => string.Equals(o.Applicatie, voorrang, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-            .ThenBy(o => o.Applicatie == Reeks ? 1 : 0)
-            .ThenBy(o => _groeperen && o.Model == _geladenModel ? 0 : 1)
+            .OrderBy(Laag)
             .ThenBy(o => o.Volgorde)
-            .FirstOrDefault();
+            .ToList();
+        if (rij.Count == 0)
+        {
+            return null;
+        }
+
+        // Binnen de voorste laag: eerst wat voor het geladen model wacht, anders de voorste.
+        var voorste = rij.TakeWhile(o => Laag(o) == Laag(rij[0])).ToList();
+        var volgende = (_groeperen ? voorste.FirstOrDefault(o => Sleutel(o) == _geladen) : null) ?? voorste[0];
+
+        // Moet daarvoor van model gewisseld worden, dan gaat een wachtende prompt eerst.
+        return Sleutel(volgende) == _geladen
+            ? volgende
+            : voorste.FirstOrDefault(o => o.Soort == BeeldOpdrachtRegel.Schrijven) ?? volgende;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -493,11 +562,18 @@ internal sealed class BeeldWachtrij : BackgroundService
     private async Task VoerUitAsync(Poging poging, CancellationToken afsluiten)
     {
         var o = poging.Opdracht;
+        var taal = Taalwerk(o);
+        var keuze = taal ? Taalkeuze(o.Details) : (Provider: AiProvider.LmStudio, Url: _settings.Current.LmStudio.Url, Model: "");
+        if (taal)
+        {
+            o.Model = keuze.Model;
+        }
+
         var vraag = _wachtrij.Aanmelden(
-            o.Applicatie,
-            o.Applicatie == Reeks ? "Nieuw beeld" : "Tekenen",
+            taal ? Taalapplicatie(o) : o.Applicatie,
+            o.Details.Onderdeel ?? (o.Soort == BeeldOpdrachtRegel.Video ? "Video" : o.Applicatie == Reeks ? "Nieuw beeld" : "Tekenen"),
             o.Model.Length > 0 ? o.Model : "beeldmodel",
-            "beeld",
+            taal ? "chat" : o.Soort,
             poging.Stop.Token);
         lock (_slot)
         {
@@ -508,72 +584,79 @@ internal sealed class BeeldWachtrij : BackgroundService
         var storing = false;
         string? fout = "Afgebroken.";
 
+        // Vanaf hier is de opdracht bezig en telt hij niet meer als "aan de poort".
+        void Begin()
+        {
+            lock (_slot)
+            {
+                if (poging.Afgezien || poging.Begonnen)
+                {
+                    return;
+                }
+
+                poging.Begonnen = true;
+                o.Status = BeeldOpdrachtRegel.Bezig;
+                o.Melding = "Videogeheugen vrijmaken…";
+                o.Voortgang = 0;
+                o.GestartOp = DateTimeOffset.Now;
+                o.KlaarOp = null;
+                _store.Bewaar(o);
+            }
+
+            _wachtrij.Begonnen(vraag);
+        }
+
+        async Task<int> WerkAsync()
+        {
+            if (poging.Afgezien)
+            {
+                throw new OperationCanceledException();
+            }
+
+            var melding = o.Soort switch
+            {
+                BeeldOpdrachtRegel.Video => await VideoAsync(o, vraag),
+                BeeldOpdrachtRegel.Schrijven or BeeldOpdrachtRegel.Tekst => await TaalAsync(o, vraag, keuze),
+                _ => await BeeldAsync(o, vraag),
+            };
+
+            lock (_slot)
+            {
+                o.Voortgang = 1;
+                _geladen = Sleutel(o);
+                _storingen = 0;
+                Rond(o, BeeldOpdrachtRegel.Klaar, melding);
+            }
+
+            return 0;
+        }
+
         try
         {
-            await _gate.RunGatedAsync(
-                AiProvider.LmStudio,
-                _settings.Current.LmStudio.Url,
-                null, // de kaart voor zich alleen
-                new Aanvrager(o.Applicatie, vraag.Id, _kaart.Service),
-                async () =>
-                {
-                    if (poging.Afgezien)
+            if (o.Soort == BeeldOpdrachtRegel.Video && o.Details.Bron is { Length: > 0 } && _comfy.WerkplaatsOpen)
+            {
+                // De werkplaats houdt de beurt al vast: aan de poort zou de video wachten tot die dichtgaat.
+                Begin();
+                await WerkAsync();
+            }
+            else
+            {
+                await _gate.RunGatedAsync(
+                    keuze.Provider,
+                    keuze.Url,
+                    taal && keuze.Model.Length > 0 ? keuze.Model : null, // beeld en video: de kaart voor zich alleen
+                    new Aanvrager(vraag.Applicatie, vraag.Id, taal ? null : _kaart.Service),
+                    WerkAsync,
+                    vraag.Token,
+                    () =>
                     {
-                        throw new OperationCanceledException();
-                    }
-
-                    await LmStudioContext.OntlaadAllesAsync(vraag.Token);
-                    o.Melding = "De beeldservice klaarzetten…";
-                    _kaart.KanGeladenZijn();
-                    await _service.KlaarZettenAsync(o.Model, vraag.Token);
-                    var jobId = await _service.PlaatsAsync(o, vraag.Token);
-                    _geladenModel = o.Model;
-                    var (bestand, seed) = await _service.VolgAsync(
-                        jobId,
-                        (stap, deel) =>
-                        {
-                            o.Melding = stap;
-                            o.Voortgang = deel;
-                            _wachtrij.ZetVoortgang(vraag, deel);
-                        },
-                        vraag.Token);
-
-                    lock (_slot)
-                    {
-                        o.Bestand = bestand;
-                        o.Seed ??= seed;
-                        o.Voortgang = 1;
-                        Rond(o, BeeldOpdrachtRegel.Klaar, seed is { } s ? $"seed {s}" : null);
-                        _storingen = 0;
-                    }
-
-                    return 0;
-                },
-                vraag.Token,
-                () =>
-                {
-                    heeftService = true;
-                    lock (_slot)
-                    {
-                        if (poging.Afgezien)
-                        {
-                            return;
-                        }
-
-                        poging.Begonnen = true;
-                        o.Status = BeeldOpdrachtRegel.Bezig;
-                        o.Melding = "Videogeheugen vrijmaken…";
-                        o.Voortgang = 0;
-                        o.GestartOp = DateTimeOffset.Now;
-                        o.KlaarOp = null;
-                        _store.Bewaar(o);
-                    }
-
-                    _wachtrij.Begonnen(vraag);
-                });
+                        heeftService = !taal;
+                        Begin();
+                    });
+            }
 
             fout = null;
-            _log.Add("broker", $"Beeld klaar voor {o.Applicatie}: {o.Bestand}");
+            _log.Add("broker", $"{Naam(o)} klaar voor {o.Applicatie}: {o.Bestand ?? o.Model}");
         }
         catch (OperationCanceledException) when (AiWachtrij.IsGeannuleerd(vraag) || poging.StopGevraagd)
         {
@@ -596,7 +679,7 @@ internal sealed class BeeldWachtrij : BackgroundService
                 Rond(o, BeeldOpdrachtRegel.Mislukt, ex.Message);
                 if (storing)
                 {
-                    _geladenModel = null;
+                    _geladen = null;
                     // Eén storing houdt de reeks niet tegen; twee achter elkaar duidt op iets dat blijft.
                     if (++_storingen >= MaxStoringenAchtereen)
                     {
@@ -605,7 +688,7 @@ internal sealed class BeeldWachtrij : BackgroundService
                 }
             }
 
-            _log.Add("broker", $"Beeld mislukt: {ex.Message}");
+            _log.Add("broker", $"{Naam(o)} mislukt: {ex.Message}");
         }
         finally
         {
@@ -630,4 +713,12 @@ internal sealed class BeeldWachtrij : BackgroundService
             await Task.Delay(TimeSpan.FromSeconds(5), afsluiten);
         }
     }
+
+    private static string Naam(BeeldOpdrachtRegel o) => o.Soort switch
+    {
+        BeeldOpdrachtRegel.Video => "Video",
+        BeeldOpdrachtRegel.Schrijven => "Prompt",
+        BeeldOpdrachtRegel.Tekst => "Beschrijving",
+        _ => "Beeld",
+    };
 }

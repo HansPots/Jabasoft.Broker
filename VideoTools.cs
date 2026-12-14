@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text.Json;
 using Jabasoft.Base.Logging;
 using ModelContextProtocol.Server;
 
@@ -7,15 +6,13 @@ namespace Jabasoft.Broker;
 
 /// <summary>
 /// MCP-tool "video": laat een beeld bewegen met Wan 2.2 A14B via ComfyUI, zodat Hermes en Claude Code een korte clip
-/// kunnen maken zonder clouddienst. Het werk zelf doet <see cref="ComfyBeheer"/>, precies zoals voor de Brug: de taak
-/// gaat door de wachtrij met de videokaart voor zich alleen (LM Studio leeg, beeldservice ontladen), ComfyUI start,
-/// maakt de video en stopt daarna weer. Staat de werkplaats open, dan gaat de taak rechtstreeks naar die ComfyUI.
-/// De tool wacht tot de video klaar is en geeft het pad terug; hangt de aanvrager op, dan wordt de taak geannuleerd.
+/// kunnen maken zonder clouddienst. De opdracht gaat in de beeldwachtrij van de broker (<see cref="BeeldWachtrij"/>),
+/// net als die van de Brug: daar komt hij vóór een wachtende reeks en de video staat daarna ook in de galerij van
+/// ImageFunn. De tool wacht tot de video klaar is en geeft het pad terug; hangt de aanvrager op, dan stopt de opdracht.
 /// </summary>
 [McpServerToolType]
-internal sealed class VideoTools(ComfyBeheer comfy, IHttpContextAccessor verzoek, ActivityLog log)
+internal sealed class VideoTools(BeeldWachtrij beelden, IHttpContextAccessor verzoek, ActivityLog log)
 {
-    private const string Werkstroom = "wan22_a14b_i2v";
     private static readonly TimeSpan MaxWachten = TimeSpan.FromMinutes(45);
 
     [McpServerTool(Name = "video")]
@@ -38,51 +35,34 @@ internal sealed class VideoTools(ComfyBeheer comfy, IHttpContextAccessor verzoek
             return "Geen omschrijving: zeg wat er moet bewegen.";
         }
 
-        var invoer = new Dictionary<string, object>
+        // "Brug" is in de wachtrij de reeks; wat hier binnenkomt wacht iemand op.
+        var naam = McpAanroeper.Naam(verzoek.HttpContext) is var aanroeper && aanroeper != "Brug" ? aanroeper : "MCP";
+        var opdracht = new BeeldOpdrachtRegel
         {
-            ["bronbeeld"] = Path.GetFullPath(afbeelding),
-            ["prompt"] = omschrijving.Trim(),
-            ["seconden"] = Math.Clamp(seconden, 1, 8),
-            ["breedte"] = Math.Clamp(breedte, 256, 1280),
-            ["hoogte"] = Math.Clamp(hoogte, 256, 1280),
+            Soort = BeeldOpdrachtRegel.Video,
+            Applicatie = naam,
+            Prompt = omschrijving.Trim(),
+            Breedte = Math.Clamp(breedte, 256, 1280),
+            Hoogte = Math.Clamp(hoogte, 256, 1280),
+            Model = "comfy_a14b",
+            Details = new BeeldDetails(Bron: Path.GetFullPath(afbeelding), Seconden: (int)Math.Round(Math.Clamp(seconden, 1, 8))),
         };
-        var naam = McpAanroeper.Naam(verzoek.HttpContext);
-        var taak = comfy.StartTaak(new ComfyTaakVerzoek(
-            Werkstroom,
-            invoer.ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value)),
-            naam,
-            "Video"));
         log.Add("broker", $"Video voor {naam}: {omschrijving.Trim()}");
 
         var klok = System.Diagnostics.Stopwatch.StartNew();
+        beelden.VoegToe([opdracht]);
+        using var tijd = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        tijd.CancelAfter(MaxWachten);
         try
         {
-            while (taak.Afgerond is null)
-            {
-                if (klok.Elapsed > MaxWachten)
-                {
-                    comfy.AnnuleerTaak(taak.Id);
-                    return $"De video duurde langer dan {MaxWachten.TotalMinutes:0} minuten en is afgebroken.";
-                }
-
-                await Task.Delay(TimeSpan.FromSeconds(2), ct);
-            }
+            var uit = await beelden.WachtOpAsync(opdracht.Id, tijd.Token);
+            return uit.Status == BeeldOpdrachtRegel.Klaar
+                ? $"Klaar in {klok.Elapsed.TotalSeconds:0} seconden. De video staat in: {uit.Bestand}"
+                : $"De video is niet gemaakt: {uit.Melding ?? uit.Status}";
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            // De aanvrager hing op: dan ook de taak niet laten doorlopen.
-            comfy.AnnuleerTaak(taak.Id);
-            throw;
+            return $"De video duurde langer dan {MaxWachten.TotalMinutes:0} minuten en is afgebroken.";
         }
-
-        if (taak.Status != "klaar" || taak.Bestanden.FirstOrDefault(b => b.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) is not { } mp4)
-        {
-            return taak.Status == "geannuleerd"
-                ? "De video is geannuleerd."
-                : $"De video is mislukt: {taak.Fout ?? "er kwam geen MP4-bestand uit."}";
-        }
-
-        var duur = (taak.Afgerond.Value - taak.Aangemeld).TotalSeconds;
-        return $"Klaar in {duur:0} seconden. De video staat in: {mp4}";
     }
 }
