@@ -45,6 +45,10 @@ builder.Services.AddSingleton<ProviderClient>();
 builder.Services.AddSingleton<ProviderStream>();
 builder.Services.AddSingleton<RequestGate>();
 
+// Voorrang voor één applicatie (RequestGate houdt er rekening mee), en de naam van wie een MCP-tool aanroept.
+builder.Services.AddSingleton(_ => new Voorrang(Voorrang.StandaardPad));
+builder.Services.AddHttpContextAccessor();
+
 // De boekhouding van alle vragen aan de modellen: wat loopt, wat wacht, wat
 // net klaar is. Elke applicatie toont hem in haar footer (GET /api/queue) en
 // kan er een vraag mee annuleren - zie AiWachtrij.
@@ -119,6 +123,7 @@ app.Use(async (context, next) =>
         || path.StartsWith("/api/usage/models", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/comfy/status", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/api/voorrang", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
         || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
         || path.StartsWith("/api/beurt/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET";
 
@@ -232,6 +237,7 @@ app.MapPost("/api/chat", async (ChatRequest request, ProviderClient client, Requ
             request.Provider,
             request.ServerUrl,
             request.Model,
+            new Aanvrager(vraag.Applicatie, vraag.Id),
             () => client.ChatAsync(request.Provider, request.ServerUrl, request.Model, request.Messages, request.Temperature, vraag.Token),
             vraag.Token,
             () => wachtrij.Begonnen(vraag));
@@ -303,6 +309,7 @@ app.MapPost("/api/chat/stream", async (ChatRequest request, ProviderStream strea
             request.Provider,
             request.ServerUrl,
             request.Model,
+            new Aanvrager(vraag.Applicatie, vraag.Id),
             () => stream.ChatAsync(request.Provider, request.ServerUrl, request.Model, request.Messages, request.Temperature, aanroepToken),
             aanroepToken,
             () => wachtrij.Begonnen(vraag)))
@@ -378,6 +385,7 @@ app.MapPost("/api/embed", async (EmbedRequest request, ProviderClient client, Re
             request.Provider,
             request.ServerUrl,
             request.Model,
+            new Aanvrager(vraag.Applicatie, vraag.Id, Klein: true),
             () => client.EmbedAsync(request.Provider, request.ServerUrl, request.Model, request.Text, vraag.Token),
             vraag.Token,
             () => wachtrij.Begonnen(vraag));
@@ -416,6 +424,28 @@ app.MapPost("/api/queue/{id:long}/annuleren", (long id, AiWachtrij wachtrij, Act
 
     log.Add("broker", $"Wachtrij: vraag {id} geannuleerd");
     return Results.Ok();
+});
+
+// --- Voorrang -------------------------------------------------------------
+// Welke applicatie voorrang heeft, en welke vragen daarom nu wachten.
+object Voorrangstand(Voorrang voorrang, RequestGate gate) => new
+{
+    voorrang.Instelling.Applicatie,
+    voorrang.Instelling.WachtMinuten,
+    HoudtVastTot = voorrang.HoudtVastTot(),
+    Wachtend = gate.WachtOpVoorrang(),
+    Voorrang.Keuzes,
+};
+
+app.MapGet("/api/voorrang", (Voorrang voorrang, RequestGate gate) => Results.Ok(Voorrangstand(voorrang, gate)));
+
+app.MapPut("/api/voorrang", (VoorrangInstelling instelling, Voorrang voorrang, RequestGate gate, ActivityLog log) =>
+{
+    var opgeslagen = voorrang.Bewaar(instelling);
+    log.Add("broker", opgeslagen.Applicatie is null
+        ? "Voorrang: geen"
+        : $"Voorrang: {opgeslagen.Applicatie} (wacht {opgeslagen.WachtMinuten} min na de laatste vraag)");
+    return Results.Ok(Voorrangstand(voorrang, gate));
 });
 
 // --- Tokenverbruik -------------------------------------------------------

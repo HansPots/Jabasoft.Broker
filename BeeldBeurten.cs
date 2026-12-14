@@ -97,12 +97,11 @@ internal sealed class BeeldBeurten(
         var afgerond = false;
         try
         {
-            await kaart.Service.WaitAsync(vraag.Token);
-            heeftService = true;
             await gate.RunGatedAsync(
                 AiProvider.LmStudio,
                 settings.Current.LmStudio.Url,
                 null, // de kaart voor zich alleen
+                new Aanvrager(vraag.Applicatie, vraag.Id, kaart.Service), // met de beeldservice erbij, zie BeeldKaart
                 async () =>
                 {
                     await LmStudioContext.OntlaadAllesAsync(vraag.Token);
@@ -136,7 +135,11 @@ internal sealed class BeeldBeurten(
                     return 0;
                 },
                 vraag.Token,
-                () => wachtrij.Begonnen(vraag));
+                () =>
+                {
+                    heeftService = true;
+                    wachtrij.Begonnen(vraag);
+                });
 
             fout = null;
             if (loopteNog && jobId is not null)

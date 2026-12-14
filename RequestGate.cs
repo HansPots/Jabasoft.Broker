@@ -23,14 +23,22 @@ namespace Jabasoft.Broker;
 ///   weg onder een vraag die nog loopt. Heeft een meeloper meer context nodig
 ///   dan er geladen staat, dan gaat hij terug in de rij en wacht hij tot hij
 ///   alleen is (<see cref="AlleenNodigException"/>).
+/// - Eén applicatie kan voorrang hebben (zie <see cref="Voorrang"/>): wacht zij,
+///   dan begint er niets anders, en kort na haar laatste vraag begint er niets
+///   dat haar model uit het geheugen zou halen.
+/// - Heeft een vraag ook de beeldservice nodig (<see cref="Aanvrager.Middel"/>),
+///   dan komt hij pas binnen als die vrij is en neemt de poort hem mee. Zo houdt
+///   een wachtende vraag de service nooit bezet.
 ///
 /// Reachability/model list: cached per (provider, serverUrl) for a short
 /// TTL (Broker:ReachabilityCacheSeconds) - the model-list call doubles as
 /// the reachability probe, so multiple apps asking around the same time
 /// share one cached result instead of each hitting the LLM server.
 /// </summary>
-internal sealed class RequestGate(ProviderClient providerClient, IConfiguration configuration, BeeldKaart beeldKaart)
+internal sealed class RequestGate(ProviderClient providerClient, IConfiguration configuration, BeeldKaart beeldKaart, Voorrang voorrang)
 {
+    /// <summary>Zo vaak kijkt een wachtende vraag zelf opnieuw: het wachten op de applicatie met voorrang loopt af zonder seintje.</summary>
+    private static readonly TimeSpan Peilen = TimeSpan.FromSeconds(1);
     /// <summary>Statisch: LmStudioContext (ook statisch) moet kunnen vragen wie er op een model zit.</summary>
     private static readonly ConcurrentDictionary<string, Server> Servers = new();
 
@@ -54,8 +62,8 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
         /// <summary>Er wordt nu een model geladen of herladen: dan schuift er niemand aan.</summary>
         public bool Herladen;
 
-        /// <summary>Vragen die wachten tot er niets meer loopt; zolang die er zijn, geen nieuwe meelopers.</summary>
-        public int WachtendOpLeeg;
+        /// <summary>Wie er op een beurt wacht.</summary>
+        public readonly List<Wachter> Wachtenden = [];
 
         public TaskCompletionSource Veranderd = NieuwSignaal();
 
@@ -66,6 +74,49 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
         }
 
         private static TaskCompletionSource NieuwSignaal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed record Wachter(Aanvrager Wie, string? Model, bool MoetLeeg)
+    {
+        /// <summary>Kan deze wachter pas binnen als er niets meer loopt? Zo ja, dan geen nieuwe meelopers voor hem uit.</summary>
+        public bool WiltLeeg(Server server) => MoetLeeg || !string.Equals(server.Model, Model, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MiddelBezet(Wachter wachter) => wachter.Wie.Middel is { CurrentCount: 0 };
+
+    /// <summary>Moet deze wachter wachten omdat een andere applicatie voorrang heeft? Aanroepen onder server.Slot.</summary>
+    private bool DoorVoorrang(Server server, Wachter wachter)
+    {
+        if (voorrang.Instelling.Applicatie is null || wachter.Wie.NietUitstellen || voorrang.Heeft(wachter.Wie.Applicatie))
+        {
+            return false;
+        }
+
+        var voor = server.Wachtenden.Where(w => voorrang.Heeft(w.Wie.Applicatie)).ToList();
+        if (voor.Count > 0)
+        {
+            // Wacht zij alleen op iets dat een ander vasthoudt (een film op de beeldservice), dan moet die ander juist door.
+            return voor.Any(w => !MiddelBezet(w));
+        }
+
+        return voorrang.Uitstellen(wachter.Model, wachter.Wie.Klein);
+    }
+
+    private bool Geblokkeerd(Server server, Wachter wachter) => MiddelBezet(wachter) || DoorVoorrang(server, wachter);
+
+    /// <summary>De nummers (uit <see cref="AiWachtrij"/>) van de vragen die nu wachten vanwege de voorrang.</summary>
+    public IReadOnlyList<long> WachtOpVoorrang()
+    {
+        var nummers = new List<long>();
+        foreach (var server in Servers.Values)
+        {
+            lock (server.Slot)
+            {
+                nummers.AddRange(server.Wachtenden.Where(w => w.Wie.Id != 0 && DoorVoorrang(server, w)).Select(w => w.Wie.Id));
+            }
+        }
+
+        return nummers;
     }
 
     /// <summary>Een meeloper had meer context nodig dan er geladen staat; hij moet het opnieuw proberen als hij alleen is.</summary>
@@ -124,11 +175,16 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
     /// Wacht tot deze vraag aan de beurt is. <paramref name="model"/> null of <paramref name="alleen"/>: wachten
     /// tot er niets meer loopt. Geeft terug of de vraag als meeloper binnenkwam.
     /// </summary>
-    private async Task<bool> BinnenAsync(AiProvider provider, string serverUrl, string? model, bool alleen, CancellationToken cancellationToken)
+    private async Task<bool> BinnenAsync(AiProvider provider, string serverUrl, string? model, bool alleen, Aanvrager wie, CancellationToken cancellationToken)
     {
         var server = Servers.GetOrAdd(Key(provider, serverUrl), _ => new Server());
         var moetLeeg = alleen || model is null;
-        var telAlsWachtend = false;
+        var wachter = new Wachter(wie, model, moetLeeg);
+
+        lock (server.Slot)
+        {
+            server.Wachtenden.Add(wachter);
+        }
 
         try
         {
@@ -139,25 +195,19 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
 
                 lock (server.Slot)
                 {
-                    if (server.Lopend == 0)
+                    if (!Geblokkeerd(server, wachter))
                     {
-                        server.Lopend = 1;
-                        server.Model = model;
-                        server.Alleen = moetLeeg;
-                        return false;
-                    }
-
-                    if (!moetLeeg && KanMee(server, model!))
-                    {
-                        probeerMee = true;
-                    }
-                    else if (moetLeeg || !string.Equals(server.Model, model, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!telAlsWachtend)
+                        // Het middel en de beurt in één keer: pas als allebei kan.
+                        if (server.Lopend == 0 && (wie.Middel is null || wie.Middel.Wait(0)))
                         {
-                            telAlsWachtend = true;
-                            server.WachtendOpLeeg++;
+                            server.Lopend = 1;
+                            server.Model = model;
+                            server.Alleen = moetLeeg;
+                            Begonnen(wie, model);
+                            return false;
                         }
+
+                        probeerMee = !moetLeeg && server.Lopend > 0 && KanMee(server, model!);
                     }
 
                     wacht = server.Veranderd.Task;
@@ -175,9 +225,10 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
                             continue;
                         }
 
-                        if (KanMee(server, model!) && server.Lopend < parallel)
+                        if (!Geblokkeerd(server, wachter) && KanMee(server, model!) && server.Lopend < parallel)
                         {
                             server.Lopend++;
+                            Begonnen(wie, model);
                             return true;
                         }
 
@@ -185,28 +236,41 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
                     }
                 }
 
-                await wacht.WaitAsync(cancellationToken);
+                await Task.WhenAny(wacht, Task.Delay(Peilen, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
         finally
         {
-            if (telAlsWachtend)
+            lock (server.Slot)
             {
-                lock (server.Slot)
-                {
-                    server.WachtendOpLeeg--;
-                    server.Meld();
-                }
+                server.Wachtenden.Remove(wachter);
+                server.Meld();
             }
         }
     }
 
-    private static bool KanMee(Server server, string model) =>
-        !server.Alleen && !server.Herladen && server.WachtendOpLeeg == 0 &&
-        string.Equals(server.Model, model, StringComparison.OrdinalIgnoreCase);
+    private bool KanMee(Server server, string model) =>
+        !server.Alleen && !server.Herladen &&
+        string.Equals(server.Model, model, StringComparison.OrdinalIgnoreCase) &&
+        !server.Wachtenden.Any(w => w.WiltLeeg(server) && !Geblokkeerd(server, w));
 
-    private void Buiten(AiProvider provider, string serverUrl)
+    // Een klein model (embedding) zegt niets over welk model de applicatie gebruikt: niet meetellen.
+    private void Begonnen(Aanvrager wie, string? model)
     {
+        if (!wie.Klein)
+        {
+            voorrang.Begonnen(wie.Applicatie, model);
+        }
+    }
+
+    private void Buiten(AiProvider provider, string serverUrl, Aanvrager wie)
+    {
+        if (!wie.Klein)
+        {
+            voorrang.Klaar(wie.Applicatie);
+        }
+
         var server = Servers.GetOrAdd(Key(provider, serverUrl), _ => new Server());
         lock (server.Slot)
         {
@@ -250,14 +314,15 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
     }
 
     /// <param name="model">Het model van deze vraag; null = de server voor zich alleen (tekenen).</param>
+    /// <param name="wie">Wie het vraagt: voor de voorrang en wat er naast de beurt vrij moet zijn.</param>
     /// <param name="opBeurt">Gaat af op het moment dat deze aanroep aan de beurt is - voor de wachtrij (zie AiWachtrij).</param>
-    public async Task<T> RunGatedAsync<T>(AiProvider provider, string serverUrl, string? model, Func<Task<T>> action, CancellationToken cancellationToken, Action? opBeurt = null)
+    public async Task<T> RunGatedAsync<T>(AiProvider provider, string serverUrl, string? model, Aanvrager wie, Func<Task<T>> action, CancellationToken cancellationToken, Action? opBeurt = null)
     {
         var alleen = false;
 
         while (true)
         {
-            await BinnenAsync(provider, serverUrl, model, alleen, cancellationToken);
+            await BinnenAsync(provider, serverUrl, model, alleen, wie, cancellationToken);
             try
             {
                 opBeurt?.Invoke();
@@ -275,7 +340,7 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
             }
             finally
             {
-                Buiten(provider, serverUrl);
+                Buiten(provider, serverUrl, wie);
             }
         }
     }
@@ -291,6 +356,7 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
         AiProvider provider,
         string serverUrl,
         string? model,
+        Aanvrager wie,
         Func<IAsyncEnumerable<T>> action,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken,
         Action? opBeurt = null)
@@ -301,7 +367,7 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
 
         while (true)
         {
-            await BinnenAsync(provider, serverUrl, model, alleen, cancellationToken);
+            await BinnenAsync(provider, serverUrl, model, alleen, wie, cancellationToken);
             var opnieuw = false;
             try
             {
@@ -342,7 +408,7 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
             }
             finally
             {
-                Buiten(provider, serverUrl);
+                Buiten(provider, serverUrl, wie);
             }
 
             if (!opnieuw)

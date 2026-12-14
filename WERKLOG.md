@@ -17,6 +17,24 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 — Voorrang voor één applicatie (0.1.0.44)
+- Wie: Claude
+- Tak: claude/2026-12-14-voorrang (vanaf model/2026-12-13-context-per-model)
+- Opdracht: "Ik wil in de broker ook aan kunnen geven welke applicatie voorrang heeft. Zodat als ik daar mee werk dat
+  er hier rekening mee ghouden word"
+- Gedaan: één applicatie (Brug, Hermes of Claude) kan voorrang krijgen. Wacht zij, dan begint er niets anders; na haar
+  laatste vraag begint er 5 minuten (instelbaar) niets dat haar model uit het geheugen haalt. Lopend werk wordt niet
+  afgebroken. De beeldservice wordt nu samen met de beurt genomen, zodat een wachtende opdracht hem niet bezet houdt.
+  "teken" en "video" staan op naam van wie ze aanroept; Hermes krijgt daarvoor een kopregel in zijn instellingen.
+  Instelling in %PROGRAMDATA%\Jabasoft\voorrang.json; GET/PUT /api/voorrang.
+- Bestanden: Voorrang.cs, McpAanroeper.cs (nieuw), RequestGate.cs, BeeldBeurten.cs, BeeldTools.cs, VideoTools.cs,
+  BeeldKaart.cs, ComfyBeheer.cs, HermesProxy.cs, HermesConfigStore.cs, Program.cs, Jabasoft.Broker.csproj
+- Gebouwd: ja (Release, omdat de broker draaide)
+- Getest: 18 proeven op de echte RequestGate en Voorrang (met namaak eromheen), allemaal goed. De broker zelf is niet
+  herstart; herkennen van Claude en Hermes bij "teken"/"video" is nog niet live gecontroleerd.
+- Twijfels: binnen dezelfde rang is de volgorde zoals voorheen, niet strikt op binnenkomst. Claude wordt aan de
+  User-Agent herkend. Hermes geeft zijn naam pas door nadat de Hermes-kaart met Jabasoft-tools opnieuw is opgeslagen.
+
 ## 2026-12-13 — Vaste context per model (0.1.0.43)
 - Wie: Claude
 - Tak: model/2026-12-13-context-per-model

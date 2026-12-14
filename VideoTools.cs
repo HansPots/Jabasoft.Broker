@@ -13,7 +13,7 @@ namespace Jabasoft.Broker;
 /// De tool wacht tot de video klaar is en geeft het pad terug; hangt de aanvrager op, dan wordt de taak geannuleerd.
 /// </summary>
 [McpServerToolType]
-internal sealed class VideoTools(ComfyBeheer comfy, ActivityLog log)
+internal sealed class VideoTools(ComfyBeheer comfy, IHttpContextAccessor verzoek, ActivityLog log)
 {
     private const string Werkstroom = "wan22_a14b_i2v";
     private static readonly TimeSpan MaxWachten = TimeSpan.FromMinutes(45);
@@ -46,12 +46,13 @@ internal sealed class VideoTools(ComfyBeheer comfy, ActivityLog log)
             ["breedte"] = Math.Clamp(breedte, 256, 1280),
             ["hoogte"] = Math.Clamp(hoogte, 256, 1280),
         };
+        var naam = McpAanroeper.Naam(verzoek.HttpContext);
         var taak = comfy.StartTaak(new ComfyTaakVerzoek(
             Werkstroom,
             invoer.ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value)),
-            "MCP",
+            naam,
             "Video"));
-        log.Add("broker", $"Video via MCP: {omschrijving.Trim()}");
+        log.Add("broker", $"Video voor {naam}: {omschrijving.Trim()}");
 
         var klok = System.Diagnostics.Stopwatch.StartNew();
         try

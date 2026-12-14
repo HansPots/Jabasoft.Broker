@@ -153,6 +153,7 @@ internal sealed class ComfyBeheer(
                     AiProvider.LmStudio,
                     settings.Current.LmStudio.Url,
                     null, // de kaart voor zich alleen
+                    new Aanvrager(vraag.Applicatie, vraag.Id),
                     async () =>
                     {
                         try
@@ -614,6 +615,7 @@ internal sealed class ComfyBeheer(
                     AiProvider.LmStudio,
                     settings.Current.LmStudio.Url,
                     null,
+                    new Aanvrager(vraag.Applicatie, vraag.Id),
                     async () =>
                     {
                         await MaakKaartVrijAsync(vraag.Token);
@@ -737,6 +739,7 @@ internal sealed class ComfyBeheer(
                 AiProvider.LmStudio,
                 settings.Current.LmStudio.Url,
                 null,
+                new Aanvrager(vraag.Applicatie, vraag.Id, NietUitstellen: true), // dat werk loopt al
                 async () =>
                 {
                     while (await DraaitAsync(vraag.Token) && await WerkInComfyAsync(vraag.Token) > 0)

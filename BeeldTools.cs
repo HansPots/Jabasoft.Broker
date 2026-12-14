@@ -31,6 +31,7 @@ internal sealed class BeeldTools(
     RequestGate gate,
     AiWachtrij wachtrij,
     BeeldKaart kaart,
+    IHttpContextAccessor verzoek,
     ActivityLog log)
 {
     // Niet "localhost": uvicorn luistert alleen op 127.0.0.1 en dan kost ::1 eerst 2 seconden (zie ImageServiceClient).
@@ -56,22 +57,27 @@ internal sealed class BeeldTools(
             return "Geen omschrijving: zeg wat er getekend moet worden.";
         }
 
-        var vraag = wachtrij.Aanmelden("MCP", "Tekenen", "ImageFunn", "beeld", ct);
+        var naam = McpAanroeper.Naam(verzoek.HttpContext);
+        var vraag = wachtrij.Aanmelden(naam, "Tekenen", "ImageFunn", "beeld", ct);
+        log.Add("broker", $"Tekenen gevraagd door {naam}");
         string? fout = "Afgebroken.";
         var heeftService = false;
 
         try
         {
-            // Eerst de beeldservice (hij doet één opdracht tegelijk), dan de videokaart - zie BeeldKaart.
-            await kaart.Service.WaitAsync(vraag.Token);
-            heeftService = true;
+            // De videokaart en de beeldservice (hij doet één opdracht tegelijk) samen - zie BeeldKaart.
             var resultaat = await gate.RunGatedAsync(
                 AiProvider.LmStudio,
                 settings.Current.LmStudio.Url,
                 null, // tekenen haalt alle modellen eruit: de server voor zich alleen
+                new Aanvrager(naam, vraag.Id, kaart.Service),
                 () => TekenAsync(omschrijving.Trim(), Math.Clamp(breedte, 256, 2048), Math.Clamp(hoogte, 256, 2048), vraag.Token),
                 vraag.Token,
-                () => wachtrij.Begonnen(vraag));
+                () =>
+                {
+                    heeftService = true;
+                    wachtrij.Begonnen(vraag);
+                });
 
             fout = resultaat.Gelukt ? null : resultaat.Tekst;
             log.Add("broker", resultaat.Gelukt ? $"Getekend: {omschrijving}" : $"Tekenen mislukt: {resultaat.Tekst}");

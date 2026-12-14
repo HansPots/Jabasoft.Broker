@@ -383,7 +383,10 @@ internal sealed class HermesConfigStore(IHttpClientFactory httpClients, AiSettin
                     mcp.Children[new YamlScalarNode("jabasoft")] = new YamlMappingNode(
                         new YamlScalarNode("url"), new YamlScalarNode(JabasoftMcpUrl),
                         new YamlScalarNode("timeout"), new YamlScalarNode("600"),
-                        new YamlScalarNode("connect_timeout"), new YamlScalarNode("15"));
+                        new YamlScalarNode("connect_timeout"), new YamlScalarNode("15"),
+                        // Zo weet de broker dat "teken" en "video" van Hermes komen - voor de voorrang (zie McpAanroeper).
+                        new YamlScalarNode("headers"), new YamlMappingNode(
+                            new YamlScalarNode("X-Jabasoft-App"), new YamlScalarNode("Hermes")));
                 }
                 else
                 {

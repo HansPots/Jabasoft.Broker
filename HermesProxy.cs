@@ -512,6 +512,7 @@ internal static class HermesProxy
                 provider,
                 serverUrl,
                 model,
+                new Aanvrager(vraag.Applicatie, vraag.Id),
                 async () =>
                 {
                     var (laadfout, doel) = await LaadMetGenoegContextAsync(provider, serverUrl, model, vraagJson.ToJsonString(), vraagJson, begin, maxContext, aanvrager, log, vraag.Token);
