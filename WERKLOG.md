@@ -17,6 +17,16 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 21:20 — Grootte van de modellen: /api/settings/models/details (0.1.0.51)
+- Wie: Claude
+- Tak: claude/2026-12-14-modelgroottes
+- Opdracht: "Kun je ook aangeven of het model geheel in VRAM past."
+- Gedaan: nieuwe vraag die per model op de ingestelde AI-server de bytes op schijf en het aantal parameters geeft (LM Studio /api/v1/models, Ollama /api/tags). De Brug gebruikt dit op Broker › Modellen.
+- Bestanden: nieuw ModelGroottes.cs; aangepast Program.cs, Jabasoft.Broker.csproj, WERKLOG.md
+- Gebouwd: ja
+- Getest: herstart via de aanmeldtaak; de vraag gaf alle 17 modellen van LM Studio. Niet getest met Ollama.
+- Twijfels: geen.
+
 ## 2026-12-14 19:00 — Voorrang per onderdeel, geladen model afmaken, "Neem nu" (0.1.0.50)
 - Wie: Claude
 - Tak: claude/2026-12-14-neemnu

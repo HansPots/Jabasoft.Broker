@@ -216,6 +216,13 @@ app.MapGet("/api/settings/models", async (AiSettingsStore store, RequestGate gat
     return Results.Ok(result);
 });
 
+// Dezelfde modellen met hun grootte, voor "past dit in het videogeheugen".
+app.MapGet("/api/settings/models/details", async (AiSettingsStore store, IHttpClientFactory httpClients, CancellationToken ct) =>
+{
+    var settings = store.Current;
+    return Results.Ok(await ModelGroottes.HaalAsync(httpClients.CreateClient("catalog"), settings.Provider, settings.ActiveServerUrl, ct));
+});
+
 app.MapGet("/api/models", async (AiProvider provider, string serverUrl, RequestGate gate, CancellationToken ct) =>
 {
     var result = await gate.GetModelsAsync(provider, serverUrl, ct);
