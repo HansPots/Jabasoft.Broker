@@ -63,7 +63,9 @@ internal sealed class BeeldService(
         if (gezond is { } g)
         {
             var verouderd = g.Versie != CodeVersie() || !ZelfdeMap(g.Uitvoer, uitvoer);
-            var anderModel = model.Length > 0 && g.ModelGeladen && g.BeeldModel != model;
+            // Zonder modelkeuze gebruikt de service zijn standaardmodel; ook dat kan een ander zijn dan er geladen is.
+            var gevraagd = model.Length > 0 ? model : g.Standaard;
+            var anderModel = g.ModelGeladen && g.BeeldModel != gevraagd;
             if (!verouderd && !anderModel)
             {
                 return;
@@ -183,7 +185,7 @@ internal sealed class BeeldService(
         }
     }
 
-    private sealed record Gezondheid(long? Versie, string? Uitvoer, bool ModelGeladen, string? BeeldModel);
+    private sealed record Gezondheid(long? Versie, string? Uitvoer, bool ModelGeladen, string? BeeldModel, string? Standaard);
 
     private async Task<Gezondheid?> GezondheidAsync(CancellationToken ct)
     {
@@ -195,7 +197,8 @@ internal sealed class BeeldService(
                 wortel.TryGetProperty("versie", out var v) && v.TryGetInt64(out var getal) ? getal : null,
                 Tekst(wortel, "uitvoer"),
                 wortel.TryGetProperty("model_geladen", out var m) && m.ValueKind == JsonValueKind.True,
-                Tekst(wortel, "beeld_model"));
+                Tekst(wortel, "beeld_model"),
+                Tekst(wortel, "model"));
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is TaskCanceledException && !ct.IsCancellationRequested)
         {

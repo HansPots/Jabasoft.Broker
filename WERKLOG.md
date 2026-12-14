@@ -17,6 +17,18 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 — Teken zonder modelkeuze wisselt nu ook van model (0.1.0.47)
+- Wie: Claude
+- Tak: claude/2026-12-14-beeldwachtrij
+- Opdracht: testen van stap 2 na de herstart ("Broker is herstart")
+- Gedaan: een opdracht zonder beeldmodel vergeleek niet met het geladen model, waardoor de service het standaardmodel
+  erbij laadde. Nu vergelijkt hij met het standaardmodel van de service.
+- Bestanden: BeeldService.cs
+- Gebouwd: ja (Release, 0 waarschuwingen)
+- Getest: met 0.1.0.46: reeks loopt door met de Brug dicht, teken gaat voor de wachtende reeks, beelden in de galerij.
+  Deze herstelling zelf is nog niet live getest.
+- Twijfels: de broker moet nog een keer herstart worden.
+
 ## 2026-12-14 — Losse beelden in een eigen beeldwachtrij (0.1.0.46)
 - Wie: Claude
 - Tak: claude/2026-12-14-beeldwachtrij
