@@ -222,7 +222,7 @@ internal sealed class ComfyBeheer(
                     AiProvider.LmStudio,
                     settings.Current.LmStudio.Url,
                     null, // de kaart voor zich alleen
-                    new Aanvrager(vraag.Applicatie, vraag.Id),
+                    new Aanvrager(vraag.Applicatie, vraag.Id) { Deel = Voorrang.DeelVan(vraag.Applicatie, "video") },
                     async () =>
                     {
                         try

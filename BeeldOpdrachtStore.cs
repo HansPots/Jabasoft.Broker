@@ -86,6 +86,11 @@ internal sealed class BeeldOpdrachtRegel
     public DateTimeOffset GemaaktOp { get; set; } = DateTimeOffset.Now;
     public DateTimeOffset? GestartOp { get; set; }
     public DateTimeOffset? KlaarOp { get; set; }
+
+    // Alleen in de stand (niet bewaard): de hoeveelste hij naar verwachting is, in welke groep, en "Neem nu".
+    public int? Beurt { get; set; }
+    public int Laag { get; set; }
+    public bool NeemNu { get; set; }
 }
 
 /// <summary>

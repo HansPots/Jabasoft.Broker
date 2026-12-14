@@ -240,7 +240,7 @@ app.MapPost("/api/chat", async (ChatRequest request, ProviderClient client, Requ
             request.Provider,
             request.ServerUrl,
             request.Model,
-            new Aanvrager(vraag.Applicatie, vraag.Id),
+            new Aanvrager(vraag.Applicatie, vraag.Id) { Deel = Voorrang.DeelVan(vraag.Applicatie, request.Onderdeel) },
             () => client.ChatAsync(request.Provider, request.ServerUrl, request.Model, request.Messages, request.Temperature, vraag.Token),
             vraag.Token,
             () => wachtrij.Begonnen(vraag));
@@ -312,7 +312,7 @@ app.MapPost("/api/chat/stream", async (ChatRequest request, ProviderStream strea
             request.Provider,
             request.ServerUrl,
             request.Model,
-            new Aanvrager(vraag.Applicatie, vraag.Id),
+            new Aanvrager(vraag.Applicatie, vraag.Id) { Deel = Voorrang.DeelVan(vraag.Applicatie, request.Onderdeel) },
             () => stream.ChatAsync(request.Provider, request.ServerUrl, request.Model, request.Messages, request.Temperature, aanroepToken),
             aanroepToken,
             () => wachtrij.Begonnen(vraag)))
@@ -417,6 +417,18 @@ app.MapPost("/api/embed", async (EmbedRequest request, ProviderClient client, Re
 // applicatie. Annuleren haalt een wachtende vraag uit de rij of breekt een
 // lopende af; 404 als hij er niet (meer) is.
 app.MapGet("/api/queue", (AiWachtrij wachtrij) => Results.Ok(wachtrij.Lijst()));
+
+// "Neem nu": deze wachtende vraag gaat als eerste na wat er loopt.
+app.MapPost("/api/queue/{id:long}/neemnu", (long id, RequestGate gate, ActivityLog log) =>
+{
+    if (!gate.NeemNu(id))
+    {
+        return Results.NotFound();
+    }
+
+    log.Add("broker", $"Neem nu: vraag #{id}");
+    return Results.Ok();
+});
 
 app.MapPost("/api/queue/{id:long}/annuleren", (long id, AiWachtrij wachtrij, ActivityLog log) =>
 {

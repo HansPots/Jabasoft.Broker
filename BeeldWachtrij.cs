@@ -61,6 +61,13 @@ internal sealed partial class BeeldWachtrij : BackgroundService
     private int _storingen;
     private Poging? _poging;
 
+    /// <summary>De opdracht waarvoor "Neem nu" gekozen is.</summary>
+    private string? _neemNu;
+
+    // Voor de poort, die het slot van de rij niet mag nemen: bijgewerkt door Momentopname.
+    private volatile bool _neemNuOpen;
+    private long _afTeMakenSinds = long.MaxValue;
+
     /// <summary>De opdracht die nu aan de poort staat of gemaakt wordt.</summary>
     private sealed class Poging(BeeldOpdrachtRegel opdracht, CancellationTokenSource stop)
     {
@@ -71,6 +78,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         /// <summary>Iets anders gaat voor: deze beurt niet meer gebruiken.</summary>
         public bool Afgezien { get; set; }
         public bool StopGevraagd { get; set; }
+        /// <summary>De kaart is terug en het vervolg loopt: de rij begint intussen niets.</summary>
+        public bool InVervolg { get; set; }
     }
 
     public BeeldWachtrij(
@@ -89,6 +98,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         (_store, _service, _settings, _gate, _wachtrij, _kaart, _voorrang, _log) =
             (store, service, settings, gate, wachtrij, kaart, voorrang, log);
         (_comfy, _stream, _usage) = (comfy, stream, usage);
+        _gate.BeeldNeemNu = () => _neemNuOpen;
+        _gate.BeeldAfTeMaken = grens => Interlocked.Read(ref _afTeMakenSinds) < grens.UtcTicks;
 
         _lijst = store.Laad();
         foreach (var o in _lijst.Where(o => o.Status is BeeldOpdrachtRegel.Wachtend or BeeldOpdrachtRegel.Bezig).ToList())
@@ -119,6 +130,7 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         var opVoorrang = _gate.WachtOpVoorrang();
         lock (_slot)
         {
+            var beurten = Verwachting();
             // Een afgehandelde directe opdracht staat niet meer in de lijst: het scherm dat erom vroeg toont het resultaat.
             var lijst = _lijst.Where(o => !o.Details.Direct || Loopt(o)).Select(o => new BeeldOpdrachtRegel
             {
@@ -142,6 +154,9 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 GemaaktOp = o.GemaaktOp,
                 GestartOp = o.GestartOp,
                 KlaarOp = o.KlaarOp,
+                Beurt = beurten.IndexOf(o) is >= 0 and var beurt ? beurt + 1 : null,
+                Laag = Laag(o) is var (werkplaats, voorrang, reeks) ? werkplaats * 4 + voorrang * 2 + reeks : 0,
+                NeemNu = o.Id == _neemNu,
             }).ToList();
 
             if (_poging is { Begonnen: false } p && lijst.FirstOrDefault(o => o.Id == p.Opdracht.Id) is { } aanDePoort)
@@ -479,6 +494,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 afzien = p.Stop;
             }
 
+            Momentopname();
+
             if (_sein.CurrentCount == 0)
             {
                 _sein.Release();
@@ -520,6 +537,35 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         }
     }
 
+    /// <summary>
+    /// "Neem nu": deze opdracht is de eerstvolgende na wat er loopt, ook als daarvoor van model gewisseld wordt, de reeks
+    /// stilstaat of een ander voorrang heeft. Er is er één tegelijk; de laatste keuze geldt.
+    /// </summary>
+    public void NeemNu(string id)
+    {
+        long? aanDePoort = null;
+        lock (_slot)
+        {
+            if (Zoek(id, BeeldOpdrachtRegel.Wachtend) is null)
+            {
+                return;
+            }
+
+            _neemNu = id;
+            if (_poging is { Begonnen: false } p && p.Opdracht.Id == id)
+            {
+                aanDePoort = p.VraagId;
+            }
+        }
+
+        if (aanDePoort is { } nummer)
+        {
+            _gate.NeemNu(nummer);
+        }
+
+        Herzie();
+    }
+
     private BeeldOpdrachtRegel? Zoek(string id, string status) => _lijst.FirstOrDefault(o => o.Id == id && o.Status == status);
 
     private void Haal(BeeldOpdrachtRegel o)
@@ -533,6 +579,10 @@ internal sealed partial class BeeldWachtrij : BackgroundService
 
         _lijst.Remove(o);
         _gevraagd.Remove(o.Id);
+        if (_neemNu == o.Id)
+        {
+            _neemNu = null;
+        }
         _store.Verwijder(o.Id);
     }
 
@@ -543,6 +593,11 @@ internal sealed partial class BeeldWachtrij : BackgroundService
         o.Melding = melding;
         o.KlaarOp = DateTimeOffset.Now;
         _store.Bewaar(o);
+        if (_neemNu == o.Id)
+        {
+            _neemNu = null;
+        }
+
         if (_wachters.Remove(o.Id, out var wachter))
         {
             wachter.TrySetResult(o);
@@ -554,34 +609,87 @@ internal sealed partial class BeeldWachtrij : BackgroundService
     /// <summary>De volgende opdracht, of null als er niets te doen is. Onder het slot.</summary>
     private BeeldOpdrachtRegel? Kies()
     {
-        var voorrang = _voorrang.Instelling.Applicatie;
-        // Staat de werkplaats open, dan eerst wat daarin kan: de rest wacht aan de poort tot hij dichtgaat.
-        var werkplaats = _comfy.WerkplaatsOpen;
-        (int, int, int) Laag(BeeldOpdrachtRegel o) =>
-            (werkplaats && KanZonderBeurt(o) ? 0 : 1,
-                string.Equals(o.Applicatie, voorrang, StringComparison.OrdinalIgnoreCase) ? 0 : 1,
-                o.Applicatie == Reeks && !o.Details.Direct ? 1 : 0);
-
-        var rij = _lijst
-            .Where(o => o.Status == BeeldOpdrachtRegel.Wachtend && (!_gepauzeerd || o.Applicatie != Reeks || o.Details.Direct))
-            .OrderBy(Laag)
-            .ThenBy(o => o.Volgorde)
-            .ToList();
-        if (rij.Count == 0)
+        if (_neemNu is not null && Zoek(_neemNu, BeeldOpdrachtRegel.Wachtend) is { } nu)
         {
-            return null;
+            return nu;
         }
 
-        // Binnen de voorste laag: eerst wat voor het geladen model wacht, anders de voorste.
-        var voorste = rij.TakeWhile(o => Laag(o) == Laag(rij[0])).ToList();
-        var volgende = (_groeperen ? voorste.FirstOrDefault(o => Sleutel(o) == _geladen) : null) ?? voorste[0];
-
-        // Moet daarvoor van model gewisseld worden, dan gaat een wachtende prompt eerst.
-        return Sleutel(volgende) == _geladen
-            ? volgende
-            : voorste.FirstOrDefault(o => o.Soort == BeeldOpdrachtRegel.Schrijven) ?? volgende;
+        var rij = OpVolgorde(_lijst.Where(o => o.Status == BeeldOpdrachtRegel.Wachtend && (!_gepauzeerd || o.Applicatie != Reeks || o.Details.Direct)));
+        return rij.Count == 0 ? null : Kies(rij, Geladen(), _groeperen || _gate.VoorrangWacht());
     }
 
+    private List<BeeldOpdrachtRegel> OpVolgorde(IEnumerable<BeeldOpdrachtRegel> wachtend) =>
+        wachtend.OrderBy(Laag).ThenBy(o => o.Volgorde).ToList();
+
+    private (int, int, int) Laag(BeeldOpdrachtRegel o) =>
+        // Staat de werkplaats open, dan eerst wat daarin kan: de rest wacht aan de poort tot hij dichtgaat.
+        (_comfy.WerkplaatsOpen && KanZonderBeurt(o) ? 0 : 1,
+            _voorrang.Heeft(o.Applicatie, Deel(o)) ? 0 : 1,
+            o.Applicatie == Reeks && !o.Details.Direct ? 1 : 0);
+
+    /// <summary>Het model dat nog geladen is; een beeldmodel is weg zodra er een taalvraag geweest is.</summary>
+    private string? Geladen() =>
+        _gate.BeeldGeladen || _geladen?.StartsWith("tekst:", StringComparison.Ordinal) == true ? _geladen : null;
+
+    /// <summary>De keuze uit een niet lege rij die al op volgorde staat.</summary>
+    private BeeldOpdrachtRegel Kies(List<BeeldOpdrachtRegel> rij, string? geladen, bool groeperen)
+    {
+        // Binnen de voorste laag: eerst wat voor het geladen model wacht, anders de voorste.
+        var voorste = rij.TakeWhile(o => Laag(o) == Laag(rij[0])).ToList();
+        var volgende = (groeperen ? voorste.FirstOrDefault(o => Sleutel(o) == geladen) : null) ?? voorste[0];
+        if (Sleutel(volgende) == geladen)
+        {
+            return volgende;
+        }
+
+        // Moet daarvoor van model gewisseld worden, dan gaat een wachtende prompt eerst.
+        volgende = voorste.FirstOrDefault(o => o.Soort == BeeldOpdrachtRegel.Schrijven) ?? volgende;
+
+        // Wisselt de voorrang van model, dan eerst wat voor het geladen model al klaarstond. Films hoeven niet eerst af.
+        return _voorrang.Heeft(volgende.Applicatie, Deel(volgende)) && Sleutel(volgende) != geladen
+            ? rij.FirstOrDefault(o => o.Soort != BeeldOpdrachtRegel.Film && Sleutel(o) == geladen && o.GemaaktOp < volgende.GemaaktOp) ?? volgende
+            : volgende;
+    }
+
+    /// <summary>In welke volgorde de wachtende opdrachten naar verwachting aan de beurt komen. Onder het slot.</summary>
+    private List<BeeldOpdrachtRegel> Verwachting()
+    {
+        var rest = OpVolgorde(_lijst.Where(o => o.Status == BeeldOpdrachtRegel.Wachtend));
+        var geladen = _poging is { Begonnen: true } p && p.Opdracht.Status == BeeldOpdrachtRegel.Bezig ? Sleutel(p.Opdracht) : Geladen();
+        var groeperen = _groeperen || _gate.VoorrangWacht();
+        var uit = new List<BeeldOpdrachtRegel>(rest.Count);
+        while (rest.Count > 0)
+        {
+            var volgende = rest.FirstOrDefault(o => o.Id == _neemNu) ?? Kies(rest, geladen, groeperen);
+            uit.Add(volgende);
+            rest.Remove(volgende);
+            geladen = Sleutel(volgende);
+        }
+
+        return uit;
+    }
+
+    /// <summary>Werkt bij wat de poort van de rij moet weten. Onder het slot.</summary>
+    private void Momentopname()
+    {
+        // Loopt er een vervolg, of houdt een ander de beeldservice vast, dan begint de rij niets: niet reserveren.
+        var kan = _poging is not { InVervolg: true } && (_poging is { Begonnen: true } || _kaart.Service.CurrentCount > 0);
+        _neemNuOpen = kan && _neemNu is not null && Zoek(_neemNu, BeeldOpdrachtRegel.Wachtend) is not null;
+
+        var volgende = _poging is { Begonnen: false, Afgezien: false } p ? p.Opdracht : Kies();
+        var afmaken = _poging is not { InVervolg: true } && volgende is { Status: BeeldOpdrachtRegel.Wachtend } &&
+                      volgende.Soort != BeeldOpdrachtRegel.Film && Sleutel(volgende) == _geladen;
+        Interlocked.Exchange(ref _afTeMakenSinds, afmaken ? volgende!.GemaaktOp.UtcTicks : long.MaxValue);
+    }
+
+    /// <summary>Het onderdeel van Jabasoft, voor voorrang per onderdeel.</summary>
+    private static string? Deel(BeeldOpdrachtRegel o) => Voorrang.Groep(o.Applicatie) != "Brug" ? null : o.Soort switch
+    {
+        BeeldOpdrachtRegel.Film => "Film",
+        BeeldOpdrachtRegel.Video => "Video",
+        BeeldOpdrachtRegel.Comfy when o.Details.Werkstroom.Contains("i2v") || o.Details.Werkstroom.Contains("t2v") => "Video",
+        _ => Voorrang.DeelVan("ImageFunn", o.Details.Onderdeel),
+    };
     /// <summary>Video en losse werkstromen kunnen in een open werkplaats van ComfyUI draaien, zonder eigen beurt.</summary>
     private static bool KanZonderBeurt(BeeldOpdrachtRegel o) =>
         o.Soort == BeeldOpdrachtRegel.Comfy || o.Soort == BeeldOpdrachtRegel.Video && o.Details.Bron is { Length: > 0 };
@@ -646,6 +754,7 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 lock (_slot)
                 {
                     _poging = null;
+                    Momentopname();
                 }
 
                 poging?.Stop.Dispose();
@@ -697,6 +806,12 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 o.GestartOp = DateTimeOffset.Now;
                 o.KlaarOp = null;
                 _store.Bewaar(o);
+                if (_neemNu == o.Id)
+                {
+                    _neemNu = null;
+                }
+
+                Momentopname();
             }
 
             _wachtrij.Begonnen(vraag);
@@ -710,6 +825,8 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 _geladen = Sleutel(o);
                 _storingen = 0;
                 Rond(o, BeeldOpdrachtRegel.Klaar, melding);
+                // Vóór de beurt teruggaat: de poort moet meteen weten wat de rij hierna wil.
+                Momentopname();
             }
         }
 
@@ -766,7 +883,13 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                     keuze.Provider,
                     keuze.Url,
                     taal && keuze.Model.Length > 0 ? keuze.Model : null, // beeld en video: de kaart voor zich alleen
-                    new Aanvrager(vraag.Applicatie, vraag.Id, taal ? null : _kaart.Service),
+                    new Aanvrager(vraag.Applicatie, vraag.Id, taal ? null : _kaart.Service)
+                    {
+                        Deel = Deel(o),
+                        NeemNu = o.Id == _neemNu,
+                        Afmaken = !taal && o.Soort != BeeldOpdrachtRegel.Film && Sleutel(o) == _geladen,
+                        Sinds = o.GemaaktOp,
+                    },
                     WerkAsync,
                     vraag.Token,
                     () =>
@@ -781,6 +904,12 @@ internal sealed partial class BeeldWachtrij : BackgroundService
                 // De kaart is terug (de service gaat via ComfyUI verder): uit Nu bezig, maar de service is nog bezet.
                 _wachtrij.Afronden(vraag, null);
                 afgerond = true;
+                lock (_slot)
+                {
+                    poging.InVervolg = true;
+                    Momentopname();
+                }
+
                 Gelukt(await vervolg(poging.Stop.Token));
             }
 

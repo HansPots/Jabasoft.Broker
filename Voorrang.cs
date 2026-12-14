@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 
 namespace Jabasoft.Broker;
 
@@ -13,7 +13,20 @@ internal sealed record VoorrangInstelling(string? Applicatie = null, int WachtMi
 /// <param name="Middel">Wat naast de beurt ook vrij moet zijn (de beeldservice). De poort neemt het samen met de beurt; de aanroeper geeft het terug.</param>
 /// <param name="Klein">Een klein model dat naast het geladen model past (embedding): hoeft niet op de applicatie met voorrang te wachten.</param>
 /// <param name="NietUitstellen">Werk dat de kaart al gebruikt (ComfyUI buiten de broker om): alleen nog vastleggen, nooit laten wachten.</param>
-internal sealed record Aanvrager(string Applicatie, long Id = 0, SemaphoreSlim? Middel = null, bool Klein = false, bool NietUitstellen = false);
+internal sealed record Aanvrager(string Applicatie, long Id = 0, SemaphoreSlim? Middel = null, bool Klein = false, bool NietUitstellen = false)
+{
+    /// <summary>Het onderdeel van Jabasoft ("Chat", "Beelden", "Video" of "Film"), voor voorrang per onderdeel.</summary>
+    public string? Deel { get; init; }
+
+    /// <summary>"Neem nu": gaat als eerste na wat er loopt, ook als daarvoor van model gewisseld wordt.</summary>
+    public bool NeemNu { get; init; }
+
+    /// <summary>Een beeld uit de beeldrij voor het beeldmodel dat geladen is: mag nog vóór een modelwissel.</summary>
+    public bool Afmaken { get; init; }
+
+    /// <summary>Sinds wanneer dit werk klaarstaat; null = sinds het bij de poort kwam.</summary>
+    public DateTimeOffset? Sinds { get; init; }
+}
 
 /// <summary>
 /// Voorrang voor één applicatie. Twee dingen:
@@ -30,7 +43,22 @@ internal sealed class Voorrang
     public const int MaxMinuten = 60;
 
     /// <summary>De applicaties die voorrang kunnen krijgen.</summary>
-    public static readonly string[] Keuzes = ["Brug", "Hermes", "Claude"];
+    public static readonly string[] Keuzes = ["Brug", "Brug: Chat", "Brug: Beelden", "Brug: Video", "Brug: Film", "Hermes", "Claude"];
+
+    /// <summary>Bij welk onderdeel een vraag van een Jabasoft-app hoort; null = bij geen (Hermes, Claude).</summary>
+    public static string? DeelVan(string applicatie, string? onderdeel)
+    {
+        if (Groep(applicatie) != "Brug")
+        {
+            return null;
+        }
+
+        return onderdeel?.Contains("Film", StringComparison.OrdinalIgnoreCase) == true ? "Film"
+            : onderdeel?.Contains("video", StringComparison.OrdinalIgnoreCase) == true ? "Video"
+            : applicatie is "AI Studio" or "Brug" ? "Chat"
+            : applicatie == "ImageFunn" ? "Beelden"
+            : null;
+    }
 
     public static string StandaardPad => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Jabasoft", "voorrang.json");
@@ -99,26 +127,30 @@ internal sealed class Voorrang
         }
     }
 
-    public bool Heeft(string applicatie) =>
-        Instelling.Applicatie is { } gekozen && string.Equals(Groep(applicatie), gekozen, StringComparison.OrdinalIgnoreCase);
+    public bool Heeft(string applicatie, string? deel = null) =>
+        Instelling.Applicatie is { } gekozen && Namen(applicatie, deel).Contains(gekozen, StringComparer.OrdinalIgnoreCase);
 
-    public void Begonnen(string applicatie, string? model)
+    public void Begonnen(string applicatie, string? model, string? deel = null)
     {
         lock (_slot)
         {
-            var gebruik = Van(applicatie);
-            gebruik.Lopend++;
-            gebruik.Model = model;
+            foreach (var gebruik in Van(applicatie, deel))
+            {
+                gebruik.Lopend++;
+                gebruik.Model = model;
+            }
         }
     }
 
-    public void Klaar(string applicatie)
+    public void Klaar(string applicatie, string? deel = null)
     {
         lock (_slot)
         {
-            var gebruik = Van(applicatie);
-            gebruik.Lopend = Math.Max(0, gebruik.Lopend - 1);
-            gebruik.Laatst = _nu();
+            foreach (var gebruik in Van(applicatie, deel))
+            {
+                gebruik.Lopend = Math.Max(0, gebruik.Lopend - 1);
+                gebruik.Laatst = _nu();
+            }
         }
     }
 
@@ -162,15 +194,27 @@ internal sealed class Voorrang
         return tot > _nu() ? (tot, gebruik.Model) : null;
     }
 
-    private Gebruik Van(string applicatie)
+    /// <summary>Onder welke keuzes een vraag telt: de applicatie, en bij Jabasoft ook het onderdeel.</summary>
+    private static string[] Namen(string applicatie, string? deel)
     {
         var groep = Groep(applicatie);
-        if (!_gebruik.TryGetValue(groep, out var gebruik))
+        return deel is null ? [groep] : [groep, $"{groep}: {deel}"];
+    }
+
+    private List<Gebruik> Van(string applicatie, string? deel)
+    {
+        var lijst = new List<Gebruik>();
+        foreach (var naam in Namen(applicatie, deel))
         {
-            _gebruik[groep] = gebruik = new Gebruik();
+            if (!_gebruik.TryGetValue(naam, out var gebruik))
+            {
+                _gebruik[naam] = gebruik = new Gebruik();
+            }
+
+            lijst.Add(gebruik);
         }
 
-        return gebruik;
+        return lijst;
     }
 
     private static VoorrangInstelling Schoon(VoorrangInstelling instelling) => new(

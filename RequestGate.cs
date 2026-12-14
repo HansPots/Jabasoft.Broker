@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Jabasoft.Base.AiBroker;
 
 namespace Jabasoft.Broker;
@@ -26,6 +26,9 @@ namespace Jabasoft.Broker;
 /// - Eén applicatie kan voorrang hebben (zie <see cref="Voorrang"/>): wacht zij,
 ///   dan begint er niets anders, en kort na haar laatste vraag begint er niets
 ///   dat haar model uit het geheugen zou halen.
+///   Zij wacht wel tot klaar is wat voor het geladen model al eerder wachtte, zodat er niet onnodig van model
+///   gewisseld wordt (films hoeven niet eerst af).
+/// - "Neem nu" (<see cref="NeemNu"/>) gaat als eerste na wat er loopt, met of zonder modelwissel.
 /// - Heeft een vraag ook de beeldservice nodig (<see cref="Aanvrager.Middel"/>),
 ///   dan komt hij pas binnen als die vrij is en neemt de poort hem mee. Zo houdt
 ///   een wachtende vraag de service nooit bezet.
@@ -45,6 +48,58 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
     private readonly ConcurrentDictionary<string, (DateTimeOffset FetchedAt, ModelListResult Result)> _modelCache = new();
 
     private int MaxConcurrentPerServer => configuration.GetValue("Broker:MaxConcurrentPerServer", 1);
+
+    /// <summary>De nummers van wachtende vragen waarvoor "Neem nu" gekozen is.</summary>
+    private readonly ConcurrentDictionary<long, bool> _neemNu = new();
+
+    /// <summary>Het taalmodel dat het laatst aan de beurt was; null = daarna (of nog alleen) beeld of video.</summary>
+    private volatile string? _laatsteTaalmodel;
+
+    /// <summary>Er staat in de beeldrij een "Neem nu" klaar die nog niet bij de poort is. Mag het slot van de rij niet nemen.</summary>
+    public Func<bool>? BeeldNeemNu { get; set; }
+
+    /// <summary>De beeldrij heeft voor het geladen beeldmodel nog werk van vóór dit moment. Mag het slot van de rij niet nemen.</summary>
+    public Func<DateTimeOffset, bool>? BeeldAfTeMaken { get; set; }
+
+    /// <summary>Is het beeldmodel nog geladen, dus niet sindsdien voor een taalmodel weggehaald?</summary>
+    public bool BeeldGeladen => _laatsteTaalmodel is null;
+
+    /// <summary>"Neem nu" voor een wachtende vraag. Onwaar als er geen vraag met dit nummer wacht.</summary>
+    public bool NeemNu(long vraagId)
+    {
+        foreach (var server in Servers.Values)
+        {
+            lock (server.Slot)
+            {
+                if (vraagId != 0 && server.Wachtenden.Any(w => w.Wie.Id == vraagId))
+                {
+                    _neemNu.Clear();
+                    _neemNu[vraagId] = true;
+                    server.Meld();
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Wacht er een taalvraag van de applicatie met voorrang? Dan maakt de beeldrij eerst het geladen model af.</summary>
+    public bool VoorrangWacht()
+    {
+        foreach (var server in Servers.Values)
+        {
+            lock (server.Slot)
+            {
+                if (server.Wachtenden.Any(w => w.Model is not null && HeeftVoorrang(w)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>De toestand van één server: wat er loopt en met welk model.</summary>
     private sealed class Server
@@ -78,23 +133,63 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
 
     private sealed record Wachter(Aanvrager Wie, string? Model, bool MoetLeeg)
     {
+        public DateTimeOffset Sinds { get; } = Wie.Sinds ?? DateTimeOffset.Now;
+
         /// <summary>Kan deze wachter pas binnen als er niets meer loopt? Zo ja, dan geen nieuwe meelopers voor hem uit.</summary>
         public bool WiltLeeg(Server server) => MoetLeeg || !string.Equals(server.Model, Model, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool MiddelBezet(Wachter wachter) => wachter.Wie.Middel is { CurrentCount: 0 };
 
-    /// <summary>Moet deze wachter wachten omdat een andere applicatie voorrang heeft? Aanroepen onder server.Slot.</summary>
+    private bool HeeftVoorrang(Wachter wachter) => voorrang.Heeft(wachter.Wie.Applicatie, wachter.Wie.Deel);
+
+    private bool IsNeemNu(Wachter wachter) => wachter.Wie.NeemNu || wachter.Wie.Id != 0 && _neemNu.ContainsKey(wachter.Wie.Id);
+
+    /// <summary>Zou deze vraag een ander model in het geheugen zetten?</summary>
+    private bool Wisselt(Wachter wachter) => !string.Equals(wachter.Model, _laatsteTaalmodel, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Gebruikt deze wachter het geladen model en stond hij al klaar vóór <paramref name="grens"/>?</summary>
+    private bool Afmaakt(Wachter wachter, DateTimeOffset grens) =>
+        wachter.Sinds < grens &&
+        (wachter.Model is null
+            ? wachter.Wie.Afmaken && BeeldGeladen
+            : string.Equals(wachter.Model, _laatsteTaalmodel, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Moet deze wachter een ander voor laten gaan ("Neem nu" of voorrang)? Aanroepen onder server.Slot.</summary>
     private bool DoorVoorrang(Server server, Wachter wachter)
     {
-        if (voorrang.Instelling.Applicatie is null || wachter.Wie.NietUitstellen || voorrang.Heeft(wachter.Wie.Applicatie))
+        if (wachter.Wie.NietUitstellen || IsNeemNu(wachter))
         {
             return false;
         }
 
-        var voor = server.Wachtenden.Where(w => voorrang.Heeft(w.Wie.Applicatie)).ToList();
+        if (!wachter.Wie.Klein &&
+            (BeeldNeemNu?.Invoke() == true || server.Wachtenden.Any(w => IsNeemNu(w) && !MiddelBezet(w))))
+        {
+            return true;
+        }
+
+        if (voorrang.Instelling.Applicatie is null)
+        {
+            return false;
+        }
+
+        if (HeeftVoorrang(wachter))
+        {
+            // Wisselt zij van model, dan eerst wat voor het geladen model al klaarstond.
+            return !wachter.Wie.Klein && Wisselt(wachter) &&
+                   (server.Wachtenden.Any(w => !HeeftVoorrang(w) && !MiddelBezet(w) && Afmaakt(w, wachter.Sinds)) ||
+                    wachter.Model is not null && BeeldGeladen && BeeldAfTeMaken?.Invoke(wachter.Sinds) == true);
+        }
+
+        var voor = server.Wachtenden.Where(HeeftVoorrang).ToList();
         if (voor.Count > 0)
         {
+            if (voor.All(v => Wisselt(v) && Afmaakt(wachter, v.Sinds)))
+            {
+                return false;
+            }
+
             // Wacht zij alleen op iets dat een ander vasthoudt (een film op de beeldservice), dan moet die ander juist door.
             return voor.Any(w => !MiddelBezet(w));
         }
@@ -112,13 +207,12 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
         {
             lock (server.Slot)
             {
-                nummers.AddRange(server.Wachtenden.Where(w => w.Wie.Id != 0 && DoorVoorrang(server, w)).Select(w => w.Wie.Id));
+                nummers.AddRange(server.Wachtenden.Where(w => w.Wie.Id != 0 && !HeeftVoorrang(w) && DoorVoorrang(server, w)).Select(w => w.Wie.Id));
             }
         }
 
         return nummers;
     }
-
     /// <summary>Een meeloper had meer context nodig dan er geladen staat; hij moet het opnieuw proberen als hij alleen is.</summary>
     internal sealed class AlleenNodigException() : Exception("Deze vraag moet wachten tot het model vrij is om te herladen.");
 
@@ -245,6 +339,11 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
             lock (server.Slot)
             {
                 server.Wachtenden.Remove(wachter);
+                if (wie.Id != 0 && !cancellationToken.IsCancellationRequested)
+                {
+                    _neemNu.TryRemove(wie.Id, out _);
+                }
+
                 server.Meld();
             }
         }
@@ -260,7 +359,8 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
     {
         if (!wie.Klein)
         {
-            voorrang.Begonnen(wie.Applicatie, model);
+            _laatsteTaalmodel = model;
+            voorrang.Begonnen(wie.Applicatie, model, wie.Deel);
         }
     }
 
@@ -268,7 +368,7 @@ internal sealed class RequestGate(ProviderClient providerClient, IConfiguration 
     {
         if (!wie.Klein)
         {
-            voorrang.Klaar(wie.Applicatie);
+            voorrang.Klaar(wie.Applicatie, wie.Deel);
         }
 
         var server = Servers.GetOrAdd(Key(provider, serverUrl), _ => new Server());

@@ -17,6 +17,16 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 19:00 — Voorrang per onderdeel, geladen model afmaken, "Neem nu" (0.1.0.50)
+- Wie: Claude
+- Tak: claude/2026-12-14-neemnu
+- Opdracht: "bij voorrang binnen jabasoft wil ik bv ook chat, images, film enz. kunnen kiezen ... Wel rekening houden met modelwijziging. met uitzondering van film eerst alles van het model afmaken. EN bij Nu bezig een optie in de wachtrij take now."
+- Gedaan: voorrang kan ook op "Brug: Chat", "Brug: Beelden", "Brug: Video" of "Brug: Film". Wisselt de voorrang van model, dan gaat eerst wat voor het geladen model al klaarstond (films niet). Nieuw: POST /api/beeldwachtrij/{id}/neemnu en /api/queue/{id}/neemnu. De stand van de beeldrij geeft per wachtende opdracht Beurt, Laag en NeemNu.
+- Bestanden: aangepast Voorrang.cs, RequestGate.cs, BeeldWachtrij.cs, BeeldOpdrachtStore.cs, BeeldWachtrijEndpoints.cs, ComfyBeheer.cs, Program.cs
+- Gebouwd: compileert; het kopiëren van de exe mislukte omdat de broker en de tray draaiden
+- Getest: de regels van de poort in een los proefproject met nagemaakte buren (6 gevallen, 3 keer goed). De keuze in de beeldrij en de adressen niet live.
+- Twijfels: na een herstart nalopen met echte beelden en een chatvraag. "Behalve film" is gelezen als: wachtende films hoeven niet eerst af.
+
 ## 2026-12-14 12:33 — Beeldwachtrij: films en de losse knoppen; /api/beurt vervallen (0.1.0.49)
 - Wie: Claude
 - Tak: claude/2026-12-14-wachtrij-film

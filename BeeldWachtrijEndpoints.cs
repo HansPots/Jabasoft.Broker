@@ -85,6 +85,7 @@ internal static class BeeldWachtrijEndpoints
         });
 
         groep.MapDelete("/{id}", (string id, BeeldWachtrij rij) => { rij.Verwijder(id); return rij.Stand(); });
+        groep.MapPost("/{id}/neemnu", (string id, BeeldWachtrij rij) => { rij.NeemNu(id); return rij.Stand(); });
         groep.MapPost("/{id}/verplaats", (string id, BeeldVerplaatsing v, BeeldWachtrij rij) => { rij.Verplaats(id, v.Richting); return rij.Stand(); });
         groep.MapPost("/{id}/annuleer", (string id, BeeldWachtrij rij) => { rij.ZieAf(id); return rij.Stand(); });
         groep.MapPost("/{id}/dupliceer", (string id, BeeldWachtrij rij) => { rij.Dupliceer(id); return rij.Stand(); });
