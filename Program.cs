@@ -93,6 +93,12 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<ComfyBeheer>());
 builder.Services.AddSingleton<BeeldKaart>();
 builder.Services.AddSingleton<BeeldBeurten>();
 
+// De beeldwachtrij: losse beelden van de Brug, Hermes en Claude in één rij, die de broker zelf uitvoert.
+builder.Services.AddSingleton<BeeldOpdrachtStore>();
+builder.Services.AddSingleton<BeeldService>();
+builder.Services.AddSingleton<BeeldWachtrij>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<BeeldWachtrij>());
+
 var app = builder.Build();
 
 // De grootste context per model die op deze machine in het videogeheugen past - zie LmStudioContext.
@@ -120,6 +126,7 @@ app.Use(async (context, next) =>
         || path.StartsWith("/logs", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/api/usage/models", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/queue", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/api/beeldwachtrij", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
         || path.Equals("/api/comfy/status", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/voorrang", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
         || path.StartsWith("/api/comfy/taak/", StringComparison.OrdinalIgnoreCase) && context.Request.Method == "GET"
@@ -154,6 +161,7 @@ app.MapGet("/health", () => Results.Ok());
 
 app.MapComfy();
 app.MapBeurten();
+app.MapBeeldWachtrij();
 
 // Alles na dit volgnummer. De afnemer onthoudt het hoogste dat hij zag en
 // geeft dat de volgende keer mee, zodat hij niets dubbel binnenkrijgt.
@@ -437,9 +445,10 @@ object Voorrangstand(Voorrang voorrang, RequestGate gate) => new
 
 app.MapGet("/api/voorrang", (Voorrang voorrang, RequestGate gate) => Results.Ok(Voorrangstand(voorrang, gate)));
 
-app.MapPut("/api/voorrang", (VoorrangInstelling instelling, Voorrang voorrang, RequestGate gate, ActivityLog log) =>
+app.MapPut("/api/voorrang", (VoorrangInstelling instelling, Voorrang voorrang, RequestGate gate, BeeldWachtrij beelden, ActivityLog log) =>
 {
     var opgeslagen = voorrang.Bewaar(instelling);
+    beelden.Herzie();
     log.Add("broker", opgeslagen.Applicatie is null
         ? "Voorrang: geen"
         : $"Voorrang: {opgeslagen.Applicatie} (wacht {opgeslagen.WachtMinuten} min na de laatste vraag)");

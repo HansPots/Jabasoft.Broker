@@ -96,6 +96,17 @@ internal sealed class AiWachtrij
         vraag.Annulering.Dispose();
     }
 
+    /// <summary>Haalt een vraag die nooit aan de beurt kwam zonder spoor uit de lijst (de aanvrager ziet er zelf van af).</summary>
+    public void Vergeet(Vraag vraag)
+    {
+        lock (_slot)
+        {
+            _vragen.Remove(vraag);
+        }
+
+        vraag.Annulering.Dispose();
+    }
+
     /// <summary>Haalt een wachtende vraag uit de rij of breekt een lopende af. False als hij niet bestaat of al klaar is.</summary>
     public bool Annuleer(long id)
     {

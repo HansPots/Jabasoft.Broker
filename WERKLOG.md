@@ -17,6 +17,19 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ---
 
+## 2026-12-14 — Losse beelden in een eigen beeldwachtrij (0.1.0.46)
+- Wie: Claude
+- Tak: claude/2026-12-14-beeldwachtrij
+- Opdracht: "Ja, begin met stap 2" (plan beeldwachtrij: losse beelden via de broker)
+- Gedaan: nieuwe wachtrij /api/beeldwachtrij met planner (voorrang, dan wie wacht, dan het geladen model, dan de
+  volgorde), bewaard in de nieuwe tabel JabasoftBroker.dbo.BeeldOpdrachten (aangemaakt door BeeldOpdrachtStore).
+  De broker start de beeldservice zelf met de uitvoermap van de Brug. teken gaat door dezelfde rij.
+- Bestanden: nieuw BeeldWachtrij.cs, BeeldWachtrijEndpoints.cs, BeeldOpdrachtStore.cs, BeeldService.cs; aangepast
+  BeeldTools.cs, AiWachtrij.cs, Program.cs
+- Gebouwd: ja (Release, 0 waarschuwingen)
+- Getest: nog niet live; de broker moet door de gebruiker herstart worden.
+- Twijfels: na een herstart komt een wachtende reeks gepauzeerd terug, tot Hervat of een nieuwe opdracht.
+
 ## 2026-12-14 — vertaalModel in de instellingen, Goose eruit (0.1.0.45)
 - Wie: Claude
 - Tak: claude/2026-12-14-vertaalmodel-zonder-goose
