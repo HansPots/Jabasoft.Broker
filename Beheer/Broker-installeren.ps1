@@ -1,5 +1,5 @@
 # Laat Jabasoft.Broker bij het aanmelden starten, los van Jabasoft, zodat
-# Goose en Hermes altijd werken - met tokenregistratie, want die doet de
+# Hermes altijd werkt - met tokenregistratie, want die doet de
 # broker zelf.
 #
 #   - Taakplanner: taak "Jabasoft Broker", bij aanmelden, onder je eigen
@@ -57,7 +57,7 @@ $instellingen = New-ScheduledTaskSettingsSet `
 
 Register-ScheduledTask -TaskName $taaknaam -Action $actie -Trigger $trigger -Principal $principal `
     -Settings $instellingen -Force `
-    -Description 'Start Jabasoft.Broker bij aanmelden, zodat Goose en Hermes ook zonder Jabasoft werken.' | Out-Null
+    -Description 'Start Jabasoft.Broker bij aanmelden, zodat Hermes ook zonder Jabasoft werkt.' | Out-Null
 
 $shell = New-Object -ComObject WScript.Shell
 

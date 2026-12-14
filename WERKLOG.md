@@ -1,11 +1,11 @@
 # Werklog
 
-Wat lokale AI (Goose, Hermes) in deze repo gedaan heeft. Nieuwste bovenaan. Voeg per afgeronde wijziging één
+Wat lokale AI (Hermes) in deze repo gedaan heeft. Nieuwste bovenaan. Voeg per afgeronde wijziging één
 blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 
 ```
 ## JJJJ-MM-DD UU:MM — korte titel (versie)
-- Wie: Goose of Hermes, met welk model (bijvoorbeeld qwen3.6-35b-a3b)
+- Wie: Hermes, met welk model (bijvoorbeeld qwen3.6-35b-a3b)
 - Tak: model/...
 - Opdracht: wat de gebruiker vroeg, in zijn eigen woorden
 - Gedaan: wat er veranderd is en waarom
@@ -16,6 +16,18 @@ blok toe in precies deze vorm, en pas oudere blokken nooit aan.
 ```
 
 ---
+
+## 2026-12-14 — vertaalModel in de instellingen, Goose eruit (0.1.0.45)
+- Wie: Claude
+- Tak: claude/2026-12-14-vertaalmodel-zonder-goose
+- Opdracht: "Verbeter / vertaal werkt niet goed. Maak deze ook instelbaar bij modellen. Verwijder alles van Goose"
+- Gedaan: VertaalModel wordt bewaard. GooseConfigStore.cs, /api/goose en /goose/v1 verwijderd; HermesProxy werkt
+  alleen nog met de Hermes-grenzen. Beschrijving van de aanmeldtaak aangepast. Verbruik van Goose in de database
+  is niet gewist.
+- Bestanden: zie de commit (samen met Jabasoft.Base, zelfde taknaam)
+- Gebouwd: ja (Release, 0 waarschuwingen)
+- Getest: niet live; de broker moet door de gebruiker herstart worden.
+- Twijfels: Hermes via de broker is na deze wijziging nog niet in gebruik geprobeerd.
 
 ## 2026-12-14 — Voorrang voor één applicatie (0.1.0.44)
 - Wie: Claude

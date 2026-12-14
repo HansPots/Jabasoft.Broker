@@ -67,8 +67,6 @@ builder.Services.AddScoped<SearchIndexStore>();
 // (hoofdmodel, lokaal model, Jabasoft-tools) - zie HermesConfigStore.
 builder.Services.AddSingleton<HermesConfigStore>();
 
-// Goose (Block): het model dat Jabasoft in Goose' config beheert - zie GooseConfigStore.
-builder.Services.AddSingleton<GooseConfigStore>();
 
 // MCP: dezelfde broker, maar als gereedschap voor AI-agents (Claude Code,
 // Hermes) op /mcp. Voorlopig alleen tools die LEZEN - zie McpTools.cs.
@@ -492,14 +490,6 @@ app.MapPut("/api/hermes", async (HermesInstelling instelling, HermesConfigStore 
     await hermes.WeigeringAsync(instelling, ct) is { } weigering
         ? Results.Text(weigering, statusCode: StatusCodes.Status400BadRequest)
         : Results.Ok(await hermes.BewaarAsync(instelling, ct)));
-
-// --- Goose -----------------------------------------------------------------
-// Voor de Goose-kaart in Jabasoft: welk Jabasoft-model Goose gebruikt.
-app.MapGet("/api/goose", async (GooseConfigStore goose, CancellationToken ct) =>
-    Results.Ok(await goose.LeesAsync(ct)));
-
-app.MapPut("/api/goose", async (GooseInstelling instelling, GooseConfigStore goose, CancellationToken ct) =>
-    Results.Ok(await goose.BewaarAsync(instelling, ct)));
 
 // Het doorgeefluik naar LM Studio voor Hermes (/v1/...), via dezelfde
 // wachtrij als de apps - zie HermesProxy.

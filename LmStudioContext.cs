@@ -226,31 +226,6 @@ internal static class LmStudioContext
     }
 
     /// <summary>
-    /// Met hoeveel context dit model NU in LM Studio geladen staat (`lms ps`), of 0 als het niet geladen is of dat
-    /// niet te lezen is. Voor de Goose-kaart: zo zie je of de context al meegegroeid is.
-    /// </summary>
-    public static async Task<int> GeladenContextAsync(string model, CancellationToken cancellationToken)
-    {
-        if (Lms is null || string.IsNullOrWhiteSpace(model))
-        {
-            return 0;
-        }
-
-        try
-        {
-            return (await ZoekGeladenAsync(model, cancellationToken))?.Context ?? 0;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            return 0;
-        }
-    }
-
-    /// <summary>
     /// Is het geladen model goed genoeg? Te klein: nooit. Te groot: alleen een model dat wij (of LM Studio zelf)
     /// geladen hebben wordt kleiner herladen; een handmatig geladen model laten we staan. Tot de vaste context van
     /// het model (<paramref name="vast"/>) is niets te groot.

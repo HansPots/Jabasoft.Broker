@@ -139,9 +139,9 @@ public sealed class AiSettingsStore
             Favorieten = null,
             FavorietenPerOnderdeel = NormaliseerFavorietenPerOnderdeel(server.FavorietenPerOnderdeel, NormaliseerFavorieten(server.Favorieten)),
             Verborgen = NormaliseerFavorieten(server.Verborgen),
-            GooseModel = server.GooseModel?.Trim() ?? string.Empty,
             HermesModel = server.HermesModel?.Trim() ?? string.Empty,
             HermesLokaalModel = server.HermesLokaalModel?.Trim() ?? string.Empty,
+            VertaalModel = server.VertaalModel?.Trim() ?? string.Empty,
         };
     }
 

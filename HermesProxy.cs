@@ -34,20 +34,6 @@ internal static class HermesProxy
     public const int BeginContext = 65_536;
 
     /// <summary>
-    /// Goose stelt die eis niet: dat begint kleiner, scheelt videogeheugen bij een kort gesprek. Daarboven gelden
-    /// dezelfde stappen (<see cref="Stap"/>).
-    /// </summary>
-    public const int GooseBeginContext = 32_768;
-
-    /// <summary>De kleinste context voor deze aanvrager: Goose 32K, de rest (Hermes) 64K.</summary>
-    private static int BeginVoor(string aanvrager) =>
-        string.Equals(aanvrager, Goose, StringComparison.Ordinal) ? GooseBeginContext : BeginContext;
-
-    /// <summary>Hoeveel context een model minstens moet aankunnen om voor deze aanvrager te mogen.</summary>
-    private static int MinimumVoor(string aanvrager) =>
-        string.Equals(aanvrager, Goose, StringComparison.Ordinal) ? GooseBeginContext : HermesStatus.MinimaleContext;
-
-    /// <summary>
     /// Hoeveel de context per keer groeit. Elke groeistap is een herlaadbeurt (10-30 s, en LM Studio leest het
     /// gesprek daarna opnieuw in), dus liever een paar grote stappen dan veel kleine.
     /// </summary>
@@ -84,12 +70,6 @@ internal static class HermesProxy
     /// </summary>
     private static string AanvragerVan(HttpContext context)
     {
-        // Goose heeft een eigen adres (/goose/v1) - zie Map.
-        if (context.Items[AanvragerItem] is string vast)
-        {
-            return vast;
-        }
-
         var opgegeven = context.Request.Headers[AanvragerKop].ToString().Trim();
         if (opgegeven.Length > 0)
         {
@@ -227,36 +207,18 @@ internal static class HermesProxy
         }
     }
 
-    /// <summary>Waar de route de aanvrager vastlegt (zie <see cref="AanvragerVan"/>).</summary>
-    private const string AanvragerItem = "Jabasoft.Aanvrager";
-
-    /// <summary>De naam waaronder Goose' vragen in de wachtrij, het verbruik en het logboek staan.</summary>
-    public const string Goose = "Goose";
-
     public static void Map(WebApplication app)
     {
         app.MapGet("/v1/models", ModellenAsync);
         app.MapPost("/v1/chat/completions", ChatAsync);
-
-        // Goose op een eigen adres: zo weet de broker zeker dat een vraag van
-        // Goose komt, en kan hij er het model van de Goose-kaart in zetten
-        // (zie KiesModel). Verder precies hetzelfde doorgeefluik.
-        var goose = app.MapGroup("/goose").AddEndpointFilter(async (filter, next) =>
-        {
-            filter.HttpContext.Items[AanvragerItem] = Goose;
-            return await next(filter);
-        });
-        goose.MapGet("/v1/models", ModellenAsync);
-        goose.MapPost("/v1/chat/completions", ChatAsync);
     }
 
     /// <summary>
     /// Het model dat Jabasoft NU voor deze aanvrager heeft ingesteld, zodat
-    /// wisselen op de Hermes- of Goose-kaart meteen werkt - zonder Hermes of
-    /// Goose te herstarten, die het model alleen bij het opstarten uit hun
-    /// config lezen en tot dan de oude naam blijven sturen.
+    /// wisselen op de Hermes-kaart meteen werkt - zonder Hermes te herstarten,
+    /// dat het model alleen bij het opstarten uit zijn config leest en tot dan
+    /// de oude naam blijft sturen.
     ///
-    ///  - Goose: het model van de Jabasoft-provider in Goose' config.
     ///  - Hermes (alleen als zijn hoofdmodel via de broker loopt): een vraag
     ///    met een afbeelding gaat naar het ingestelde beeldmodel als dat er is,
     ///    al het andere naar het hoofdmodel.
@@ -264,9 +226,9 @@ internal static class HermesProxy
     ///
     /// Leeg of niet te lezen = het gevraagde model houden.
     ///
-    /// Staat de chatserver op Ollama, dan komen de modellen uit de Ollama-instelling (AiServerSettings.GooseModel,
-    /// HermesModel, HermesLokaalModel), met het chatmodel van Ollama als terugval: de config van Goose en Hermes
-    /// houdt de LM Studio-namen, en die bestaan bij Ollama niet.
+    /// Staat de chatserver op Ollama, dan komen de modellen uit de Ollama-instelling (AiServerSettings.HermesModel
+    /// en HermesLokaalModel), met het chatmodel van Ollama als terugval: de config van Hermes houdt de LM
+    /// Studio-namen, en die bestaan bij Ollama niet.
     /// </summary>
     private static string KiesModel(string aanvrager, string gevraagd, string vraagTekst, AiSettings instelling)
     {
@@ -274,11 +236,6 @@ internal static class HermesProxy
         {
             var ollama = instelling.Ollama;
             static string Eerste(params string[] namen) => namen.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? string.Empty;
-
-            if (string.Equals(aanvrager, Goose, StringComparison.Ordinal))
-            {
-                return Eerste(ollama.GooseModel, ollama.ChatModel, gevraagd);
-            }
 
             if (string.Equals(aanvrager, "Hermes", StringComparison.Ordinal))
             {
@@ -293,11 +250,6 @@ internal static class HermesProxy
             }
 
             return gevraagd;
-        }
-
-        if (string.Equals(aanvrager, Goose, StringComparison.Ordinal))
-        {
-            return GooseConfigStore.IngesteldModel() is { Length: > 0 } gooseModel ? gooseModel : gevraagd;
         }
 
         if (string.Equals(aanvrager, "Hermes", StringComparison.Ordinal) && HermesConfigStore.IngesteldeModellen() is var (hoofd, beeld))
@@ -318,12 +270,6 @@ internal static class HermesProxy
 
     private static string ServerNaam(AiProvider provider) => provider == AiProvider.Ollama ? "Ollama" : "LM Studio";
 
-    /// <summary>Tot waar de context mag meegroeien: de grens van de Goose-kaart voor Goose, anders die van de Hermes-kaart.</summary>
-    private static int GrensVoor(HttpContext context) =>
-        string.Equals(AanvragerVan(context), Goose, StringComparison.Ordinal)
-            ? GooseConfigStore.IngesteldeMaxContext()
-            : HermesConfigStore.IngesteldeMaxContext();
-
     /// <summary>
     /// Alleen de modellen waar Hermes mee kan werken: chatmodellen (geen
     /// embeddings, geen beeldgeneratoren) die minstens 64.000 tokens context
@@ -341,10 +287,10 @@ internal static class HermesProxy
         var aanvrager = AanvragerVan(context);
         var ingesteld = KiesModel(aanvrager, string.Empty, string.Empty, instelling);
         var bruikbaar = (await BruikbareModellenMetMaxAsync(httpClients, settings, context.RequestAborted))
-            .Where(model => model.Max >= MinimumVoor(aanvrager))
+            .Where(model => model.Max >= HermesStatus.MinimaleContext)
             .Where(model => !instelling.Active.IsVerborgen(model.Naam) || string.Equals(model.Naam, ingesteld, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        var grens = GrensVoor(context);
+        var grens = HermesConfigStore.IngesteldeMaxContext();
 
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(JsonSerializer.Serialize(new
@@ -362,7 +308,7 @@ internal static class HermesProxy
 
     /// <summary>
     /// De chatmodellen op de gekozen chatserver met de grootste context die elk aankan. Nog niet gefilterd op het
-    /// minimum van de aanvrager (zie <see cref="MinimumVoor"/>) - dat doen de aanroepers.
+    /// minimum dat Hermes eist (HermesStatus.MinimaleContext) - dat doen de aanroepers.
     /// </summary>
     private static async Task<List<(string Naam, int Max)>> BruikbareModellenMetMaxAsync(IHttpClientFactory httpClients, AiSettingsStore settings, CancellationToken ct)
     {
@@ -444,7 +390,7 @@ internal static class HermesProxy
         // onbruikbaar model hieronder te weigeren.
         var instelling = settings.Current;
         var metMax = await BruikbareModellenMetMaxAsync(httpClients, settings, context.RequestAborted);
-        var minimum = MinimumVoor(AanvragerVan(context));
+        var minimum = HermesStatus.MinimaleContext;
         var bruikbaar = metMax.Where(m => m.Max >= minimum).Select(m => m.Naam).ToList();
 
         // Wie het laatst wisselt wint: in Hermes zelf gekozen gaat naar de Hermes-kaart (zie VolgHermesKeuze).
@@ -453,7 +399,7 @@ internal static class HermesProxy
             VolgHermesKeuze(model, tekst, bruikbaar, log);
         }
 
-        // Live wisselen: het model van de Hermes- of Goose-kaart in plaats van
+        // Live wisselen: het model van de Hermes-kaart in plaats van
         // wat het programma bij het opstarten las (zie KiesModel).
         var ingesteld = KiesModel(AanvragerVan(context), model, tekst, instelling);
         if (!string.Equals(ingesteld, model, StringComparison.OrdinalIgnoreCase))
@@ -490,14 +436,13 @@ internal static class HermesProxy
             vraagJson["stream_options"] = opties;
         }
 
-        // Tot hoever de context mag groeien: de grens van de Goose-kaart voor
-        // Goose, anders die van de Hermes-kaart, maar nooit meer dan het model
-        // zelf aankan. Onbekend model (lijst leeg, LM Studio even niet
+        // Tot hoever de context mag groeien: de grens van de Hermes-kaart, maar
+        // nooit meer dan het model zelf aankan. Onbekend model (lijst leeg, LM Studio even niet
         // bereikbaar): alleen de begincontext.
         var modelMax = metMax.FirstOrDefault(m => string.Equals(m.Naam, model, StringComparison.OrdinalIgnoreCase)).Max;
         var aanvrager = AanvragerVan(context);
-        var begin = BeginVoor(aanvrager);
-        var maxContext = modelMax > 0 ? Math.Min(GrensVoor(context), modelMax) : begin;
+        var begin = BeginContext;
+        var maxContext = modelMax > 0 ? Math.Min(HermesConfigStore.IngesteldeMaxContext(), modelMax) : begin;
 
         var provider = instelling.Provider;
         var serverUrl = ServerUrl(instelling);
@@ -609,7 +554,7 @@ internal static class HermesProxy
     /// <summary>
     /// Zorgt dat het model geladen staat met genoeg context voor deze vraag: de geschatte lengte van het hele
     /// gesprek plus ruimte voor het antwoord, afgerond naar boven op een <see cref="Stap"/>, minstens
-    /// <paramref name="begin"/> (Goose 32K, Hermes 64K) en hoogstens <paramref name="maxContext"/>.
+    /// <paramref name="begin"/> (64K) en hoogstens <paramref name="maxContext"/>.
     ///
     /// Staat het model al geladen met een stap die past en niet meer dan twee keer zo groot is als nodig, dan
     /// gebeurt er niets - binnen een gesprek groeit de context dus alleen. Begint er na een lang gesprek een nieuw,
@@ -617,7 +562,7 @@ internal static class HermesProxy
     ///
     /// LM Studio laadt het model zelf met die context; bij Ollama wordt het een variant met die context, en die
     /// naam komt terug als Doel. Past het niet in het videogeheugen, dan een stap kleiner, tot de begincontext.
-    /// Wordt het gesprek dan toch te lang, dan meldt de server dat zelf en vat Hermes/Goose het gesprek samen.
+    /// Wordt het gesprek dan toch te lang, dan meldt de server dat zelf en vat Hermes het gesprek samen.
     /// Fout null = geladen.
     /// </summary>
     private static async Task<(string? Fout, string Doel)> LaadMetGenoegContextAsync(

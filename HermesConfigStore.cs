@@ -591,11 +591,11 @@ internal sealed class HermesConfigStore(IHttpClientFactory httpClients, AiSettin
     /// De modellen op LM Studio met hun grootste context - via LM Studio's
     /// eigen /api/v0/models, want die vertelt ook max_context_length (de
     /// gewone /v1/models niet). Embeddingmodellen vallen af: die kunnen niet
-    /// chatten. Ook voor de Goose-kaart (zie GooseConfigStore).
+    /// chatten.
     /// </summary>
     public async Task<IReadOnlyList<HermesLokaalModel>> LokaleModellenAsync(CancellationToken ct)
     {
-        // Staat de chatserver op Ollama, dan de modellen van Ollama: daar praten Goose en Hermes dan mee.
+        // Staat de chatserver op Ollama, dan de modellen van Ollama: daar praat Hermes dan mee.
         if (aiSettings.Current.Provider == AiProvider.Ollama)
         {
             return [.. (await OllamaContext.ModellenAsync(aiSettings.Current.Ollama.Url, ct))

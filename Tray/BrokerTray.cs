@@ -167,7 +167,7 @@ internal sealed class BrokerTray : IDisposable
         _lmStudio.Checked = provider == "LmStudio";
         _ollama.Checked = provider == "Ollama";
 
-        // Ollama alleen kiesbaar als het draait: anders werkt na de wissel geen enkele chat meer (apps, Goose,
+        // Ollama alleen kiesbaar als het draait: anders werkt na de wissel geen enkele chat meer (apps,
         // Hermes). Staat hij er al op, dan blijft hij aangevinkt zichtbaar.
         var ollamaUrl = instelling?["ollama"]?["url"]?.GetValue<string>() ?? "http://localhost:11434";
         var bereikbaar = await IsBereikbaarAsync(ollamaUrl.TrimEnd('/') + "/api/version");
@@ -189,7 +189,7 @@ internal sealed class BrokerTray : IDisposable
     }
 
     /// <summary>
-    /// Zet de chatserver om - voor alle apps, en voor Goose en Hermes, die via de broker lopen. Alleen het veld
+    /// Zet de chatserver om - voor alle apps, en voor Hermes, dat via de broker loopt. Alleen het veld
     /// "provider" verandert; de rest van de instelling (ook de zoekserver, en dus de zoekindex) blijft zoals hij was.
     /// Daarom zonder bevestiging.
     /// </summary>

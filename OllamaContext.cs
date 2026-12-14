@@ -5,10 +5,10 @@ using System.Text.Json.Nodes;
 namespace Jabasoft.Broker;
 
 /// <summary>
-/// De tegenhanger van <see cref="LmStudioContext"/> voor Ollama, voor Goose en Hermes (zie HermesProxy).
+/// De tegenhanger van <see cref="LmStudioContext"/> voor Ollama, voor Hermes (zie HermesProxy).
 ///
 /// Ollama kent geen aparte laadopdracht met een context: de context (num_ctx) hoort bij de vraag, en via het
-/// OpenAI-adres (/v1) - waar Goose en Hermes mee praten - kun je hem niet meegeven. Dan krijgt het model Ollama's
+/// OpenAI-adres (/v1) - waar Hermes mee praat - kun je hem niet meegeven. Dan krijgt het model Ollama's
 /// standaard, vaak 4.096 tokens, en Hermes weigert alles onder 64.000.
 ///
 /// Daarom maakt de broker per model en per contextstap een VARIANT aan: "qwen3:30b-jabasoft-64k" is hetzelfde
@@ -48,15 +48,6 @@ internal static class OllamaContext
     {
         var naam = model.Contains(':', StringComparison.Ordinal) ? model : model + ":latest";
         return $"{naam}{VariantTeken}{context / 1024}k";
-    }
-
-    /// <summary>Met hoeveel context de broker dit model het laatst liet draaien (0 = nog niet). Voor de Goose-kaart.</summary>
-    public static int GeladenContext(string model)
-    {
-        lock (Laatst)
-        {
-            return Laatst.TryGetValue(model, out var context) ? context : 0;
-        }
     }
 
     /// <summary>
